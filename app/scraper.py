@@ -468,6 +468,35 @@ async def scrape_all():
         print("    先に: docker exec -it x-ray-worker python scraper.py add-accounts")
         return
 
+    # 使える垢が何枚あるかを毎回出す。
+    #
+    # twscrape 0.21.1 から、クッキーが通らなくなった垢は **inactive に
+    # 落とされる**（それまでは15分おきに延々と再試行していた）。
+    # 黙って減るので、ここで数えないと「監視対象が全部エラー」としか
+    # 見えない。原因はクッキー切れで、直し方は入れ直しだけ。
+    usable = [a for a in accounts if a.get("active")]
+    dead = [a for a in accounts if not a.get("active")]
+    print(f"[*] アカウント: 使える {len(usable)} / 休止中 {len(dead)}"
+          f" （計 {len(accounts)}）")
+    if dead:
+        for a in dead[:5]:
+            print(f"    休止: {a.get('username')} — "
+                  f"{a.get('error_msg') or '理由の記録なし'}")
+        if len(dead) > 5:
+            print(f"    ほか{len(dead) - 5}件")
+    if not usable:
+        msg = (f"使えるXアカウントが0件（登録{len(accounts)}件は全て休止中）。"
+               "クッキーを入れ直してください")
+        print(f"[!] {msg}")
+        print("    1) data/cookies.txt を新しい auth_token / ct0 で書き換える")
+        print("    2) docker exec -it x-ray-worker python scraper.py cookies")
+        print("       （入れ直すと active に戻る）")
+        try:
+            log_run(RUN_KIND, "run_error", msg)
+        except Exception as e:
+            print(f"[!] 記録に失敗: {type(e).__name__}: {e}")
+        return
+
     screen_names = get_all_screen_names()
     ok_count = 0
     print(f"[*] {len(screen_names)}件の監視対象を取得開始")
@@ -815,8 +844,30 @@ async def main():
         return
 
     if len(sys.argv) > 1 and sys.argv[1] == "relogin":
+        # login_all が拾うのは「error_msg が無い未ログイン垢」だけ。
+        # 0.21.1 で休止にされた垢には理由が入るので、ここには掛からない。
+        # 休めた垢を戻すのは reactivate（下）の仕事。
         await api.pool.login_all()
         print("[+] 再ログイン完了")
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "reactivate":
+        # 休止中の垢を使える状態に戻す。
+        #
+        # **クッキーを入れ直さずにこれだけやっても直らない。**
+        # 休止の理由はたいていクッキー切れ（0.21.1 から再試行せず休ませる）
+        # で、同じクッキーのまま戻せばまた同じ理由で休むだけ。
+        # `cookies` で入れ直せば自動で active に戻るので、
+        # これは「凍結が解けた垢を手で戻す」ための出口。
+        info = await api.pool.accounts_info()
+        dead = [a["username"] for a in info if not a.get("active")]
+        if not dead:
+            print("[+] 休止中のアカウントはありません")
+            return
+        await api.pool.reactivate(dead)
+        print(f"[+] {len(dead)}件を復帰させました: {', '.join(dead[:10])}"
+              + (f" ほか{len(dead) - 10}件" if len(dead) > 10 else ""))
+        print("    クッキー切れが理由なら、入れ直さない限りまた休みます")
         return
 
     # 全滅が続いているときは間隔を空ける。

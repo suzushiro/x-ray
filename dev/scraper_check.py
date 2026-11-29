@@ -174,8 +174,13 @@ class _FakeAPI:
     def __init__(self, *a, **k):
         self.pool = self
 
+    # 実物の accounts_info は active / error_msg も返す。
+    # active を欠いた作り物だと「使える垢ゼロ」と判定され、
+    # 以降の検査が素通りしてしまう（v62 で一度踏んだ）。
+    accounts = [{"username": "dummy", "active": True, "error_msg": None}]
+
     async def accounts_info(self):
-        return [{"username": "dummy"}]
+        return self.accounts
 
     async def user_by_login(self, sn):
         if sn == "ng_parse":
@@ -210,6 +215,73 @@ check("プール枯渇も型名で分かる",
       _rows.get("ng_nopool", "").startswith("NoAccountError"), str(_rows.get("ng_nopool")))
 check("Noneはデータ無しとして扱う",
       _rows.get("ng_none") == "user not found", str(_rows.get("ng_none")))
+
+print("\n== クッキー切れで休止中の垢（twscrape 0.21.1）==")
+# 0.21.1 から、クッキーが通らない垢は再試行されず休止（active=false）になる。
+# 黙って減るので、全部休んだら巡回せず理由を残す。
+conn = db.get_conn()
+conn.execute("DELETE FROM run_log")
+conn.execute("DELETE FROM scrape_log")
+conn.commit(); conn.close()
+
+
+class _AllDeadAPI(_FakeAPI):
+    accounts = [
+        {"username": "a", "active": False,
+         "error_msg": "(32) Could not authenticate you"},
+        {"username": "b", "active": False, "error_msg": None},
+    ]
+
+    async def user_by_login(self, sn):
+        raise AssertionError("使える垢が無いので巡回しないはず")
+
+
+scraper.API = _AllDeadAPI
+try:
+    asyncio.run(scraper.scrape_all())
+finally:
+    scraper.API = _real_api
+
+conn = db.get_conn()
+_runs = [tuple(r) for r in conn.execute(
+    "SELECT kind, status, message FROM run_log").fetchall()]
+_logged = conn.execute("SELECT COUNT(*) FROM scrape_log").fetchone()[0]
+conn.close()
+check("全部休止なら巡回しない", _logged == 0, str(_logged))
+check("run_log に理由を残す", len(_runs) == 1 and _runs[0][1] == "run_error",
+      str(_runs))
+check("クッキーの入れ直しに誘導する",
+      bool(_runs) and "クッキー" in _runs[0][2], str(_runs))
+
+
+class _HalfDeadAPI(_FakeAPI):
+    accounts = [
+        {"username": "a", "active": True, "error_msg": None},
+        {"username": "b", "active": False, "error_msg": "(32) ..."},
+    ]
+
+
+conn = db.get_conn()
+conn.execute("DELETE FROM run_log")
+conn.execute("DELETE FROM scrape_log")
+conn.commit(); conn.close()
+scraper.API = _HalfDeadAPI
+try:
+    asyncio.run(scraper.scrape_all())
+finally:
+    scraper.API = _real_api
+conn = db.get_conn()
+_logged = conn.execute("SELECT COUNT(*) FROM scrape_log").fetchone()[0]
+conn.close()
+check("1枚でも使えるなら巡回する", _logged == 3, str(_logged))
+
+# reactivate が実物のプールAPIに在ること（名前が変わったら気づきたい）
+from twscrape import API as _RealAPI
+check("pool.reactivate がある",
+      hasattr(_RealAPI(os.environ["TWSCRAPE_DB"]).pool, "reactivate"))
+check("relogin では休止垢を拾えない（login_all の対象外）",
+      "error_msg IS NULL" in __import__("inspect").getsource(
+          _RealAPI(os.environ["TWSCRAPE_DB"]).pool.login_all))
 
 print("\n== 全滅が続いたら間隔を空ける ==")
 # 2026-08 に X 側の変更で全87アカウントが落ち続けたとき、15分おきに
