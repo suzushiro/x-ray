@@ -42,7 +42,7 @@ except ValueError:
 # 画面に出すバージョン。zipの採番と揃える（リリースのたびにここを上げる）。
 # APP_VERSION 環境変数で上書きできるので、手元で検証中の版に印を付けたいときは
 # compose の environment に書けばよい。
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "59"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "60"
 
 # 外部公開はしない。
 # Tumblr投稿をAPI方式に固定した時点（v35）で、一時公開URLを使う
@@ -455,23 +455,30 @@ def index():
 
 @app.route("/manage")
 def manage():
-    accounts, categories = seed_accounts._load_from_json()
-    # DBから最終取得状況も取得
-    conn = db()
-    db_accounts = {
-        r["screen_name"]: dict(r)
-        for r in conn.execute(
-            "SELECT screen_name, last_scraped_at FROM accounts"
-        ).fetchall()
-    }
+    """
+    監視対象の管理。出自ごとに一覧と追加フォームを出す。
 
-    account_list = []
-    for sn, dn, cats in accounts:
-        account_list.append({
-            "screen_name": sn,
-            "display_name": dn,
-            "categories": cats,
-            "last_scraped_at": db_accounts.get(sn, {}).get("last_scraped_at"),
+    追加できる出自は `supports_account_add` を名乗ったものだけ。
+    外から読んでいるだけのアーカイブに勝手に書くと向こうを壊すので、
+    能力で判定する（ミュートと同じ考え方）。
+    """
+    ro = db_ro()
+    groups = []
+    cats = set()
+    for src in sources.all_sources():
+        if not src.supports_account_add:
+            continue
+        ok = src.available(ro)
+        accounts = src.list_accounts(ro) if ok else []
+        cats.update(src.available_categories(ro) if ok else [])
+        groups.append({
+            "name": src.name,
+            "label": src.label,
+            "available": ok,
+            "accounts": accounts,
+            "remove_effect": src.remove_effect,
+            "supports_backfill": src.supports_backfill,
+            "wants_display_name": src.name == "x",
         })
 
     # クッキー登録済みアカウント数
@@ -485,60 +492,100 @@ def manage():
 
     return render_template(
         "manage.html",
-        accounts=account_list,
-        all_categories=categories,
+        groups=groups,
+        all_categories=sorted(cats),
         cookie_count=cookie_count,
     )
 
 
+def _account_source():
+    """フォームの source からソースを引く。既定は X。"""
+    name = (request.form.get("source") or "x").strip().lower()
+    src = sources.by_name(name)
+    if src is None or not src.supports_account_add:
+        return None, jsonify({"ok": False,
+                              "error": "この出自は管理できません"}), 400
+    return src, None, None
+
+
 @app.route("/api/account/add", methods=["POST"])
 def api_account_add():
-    screen_name = (request.form.get("screen_name") or "").strip().lstrip("@")
-    display_name = (request.form.get("display_name") or "").strip()
-    categories = request.form.getlist("categories")
+    """
+    監視対象を追加する。
 
-    if not screen_name or not display_name or not categories:
-        return jsonify({"ok": False, "error": "すべての項目を入力してください"}), 400
+    カテゴリは**任意**。入れなくても追加でき、後から編集できる
+    （先に登録だけ済ませて分類は後回しにしたいことがある）。
+    """
+    src, err, code = _account_source()
+    if err:
+        return err, code
+    ok, msg = src.add_account(
+        request.form.get("screen_name") or "",
+        request.form.get("display_name") or "",
+        request.form.getlist("categories"),
+    )
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True})
 
-    accounts, all_cats = seed_accounts._load_from_json()
 
-    # 重複チェック
-    if any(a[0].lower() == screen_name.lower() for a in accounts):
-        return jsonify({"ok": False, "error": f"@{screen_name} は既に登録済みです"}), 400
+@app.route("/api/account/update", methods=["POST"])
+def api_account_update():
+    """
+    登録済みアカウントの表示名とカテゴリを編集する。
 
-    accounts.append((screen_name, display_name, categories))
-    seed_accounts.save_to_json(accounts, all_cats)
-
-    # DBにも即反映
-    conn = db()
-    conn.execute("""
-        INSERT INTO accounts (screen_name, display_name, categories)
-        VALUES (?, ?, ?)
-        ON CONFLICT(screen_name) DO UPDATE SET
-            display_name=excluded.display_name,
-            categories=excluded.categories
-    """, (screen_name, display_name, json.dumps(categories, ensure_ascii=False)))
-    conn.commit()
-
+    カテゴリは「送られてきた分で置き換える」。空で送れば全部外れる
+    （チェックを全部外した状態を保存できないと、付け間違いが直せない）。
+    """
+    src, err, code = _account_source()
+    if err:
+        return err, code
+    cats = (request.form.getlist("categories")
+            if "categories" in request.form or
+            request.form.get("set_categories") == "1" else None)
+    ok, msg = src.update_account(
+        request.form.get("screen_name") or "",
+        request.form.get("display_name"),
+        cats,
+    )
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
     return jsonify({"ok": True})
 
 
 @app.route("/api/account/delete", methods=["POST"])
 def api_account_delete():
-    screen_name = (request.form.get("screen_name") or "").strip()
-    if not screen_name:
-        return jsonify({"ok": False, "error": "screen_nameが必要です"}), 400
+    """
+    監視をやめる。保存済みの投稿がどうなるかは出自によって違う
+    （`remove_effect`）。画面側が文面を変える。
+    """
+    src, err, code = _account_source()
+    if err:
+        return err, code
+    ok, msg = src.remove_account(request.form.get("screen_name") or "")
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True, "effect": src.remove_effect})
 
-    accounts, all_cats = seed_accounts._load_from_json()
-    accounts = [a for a in accounts if a[0] != screen_name]
-    seed_accounts.save_to_json(accounts, all_cats)
 
-    # DBからも削除（ツイートも含めて）
-    conn = db()
-    conn.execute("DELETE FROM accounts WHERE screen_name=?", (screen_name,))
-    conn.execute("DELETE FROM tweets WHERE screen_name=?", (screen_name,))
-    conn.commit()
+@app.route("/api/backfill/add", methods=["POST"])
+def api_backfill_add():
+    """
+    さかのぼり取得の対象に加える。**取得はここでは始まらない。**
 
+    常駐ワーカーを上げたときに進む。追加と同じ操作にしないのは、
+    「登録しただけで過去が来る」と誤解されると、来ないことが
+    不具合に見えるため。
+    """
+    src, err, code = _account_source()
+    if err:
+        return err, code
+    if not src.supports_backfill:
+        return jsonify({"ok": False,
+                        "error": "この出自にさかのぼりはありません"}), 400
+    ok, msg = src.add_backfill(request.form.get("screen_name") or "")
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
     return jsonify({"ok": True})
 
 

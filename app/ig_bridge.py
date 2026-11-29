@@ -166,9 +166,29 @@ def is_attached(conn):
 
 
 def _columns(conn, table):
+    """
+    列名の集合。**ATTACH 済みの読み取り用接続**を前提にする。
+
+    書き込み用接続（write_conn）には ATTACH が無いので、こちらを渡すと
+    PRAGMA が失敗して**黙って空集合**になる。空集合は「列が無い」と
+    区別できないので、呼び出し側が「このDBは対応していません」という
+    誤った判定をする（実際にそれを書いた）。書き込み側では
+    columns_of(conn, table) を使うこと。
+    """
+    return columns_of(conn, table, SCHEMA)
+
+
+def columns_of(conn, table, schema=None):
+    """
+    列名の集合。schema を省くと接続の既定（main）を見る。
+
+    ATTACH の有無で呼び分けられるよう、読み取り用／書き込み用の
+    どちらでも使える形にしてある。
+    """
+    prefix = f"{schema}." if schema else ""
     try:
         return {r[1] for r in conn.execute(
-            f"PRAGMA {SCHEMA}.table_info({table})")}
+            f"PRAGMA {prefix}table_info({table})")}
     except Exception:
         return set()
 
@@ -402,7 +422,7 @@ def post_info(conn, tweet_id, indices=None):
 
 def write_conn():
     """
-    **書き込み用**の接続。ミュートの切り替えだけに使う。
+    **書き込み用**の接続。ミュートの切り替えと監視対象の管理に使う。
 
     読み取り用（attach + query_only）とは別にする。読む側を書き込み可に
     すると、表示経路のバグが ig-ray のデータを壊しうる。

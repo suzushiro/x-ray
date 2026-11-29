@@ -177,6 +177,40 @@ for s_ in sources.all_sources():
     check(f"{s_.name} が必要な口を埋めている", not missing,
           f"未実装: {missing}")
 
+# 能力を名乗っているなら、その口を自分で実装していること。
+# 名乗るだけで基底の「できません」が返ると、画面にボタンが出るのに
+# 押すと必ず失敗する——という黙った壊れ方になる。
+CAPS = [
+    ("supports_account_add",
+     ["list_accounts", "available_categories", "add_account",
+      "update_account", "remove_account"]),
+    ("supports_backfill", ["add_backfill"]),
+    ("supports_mute", ["set_mute", "muted_accounts", "is_muted"]),
+]
+for s_ in sources.all_sources():
+    for flag, needed in CAPS:
+        if not getattr(s_, flag, False):
+            continue
+        base_only = [n for n in needed
+                     if getattr(type(s_), n, None)
+                     is getattr(sources.Source, n, None)]
+        check(f"{s_.name}: {flag} を名乗るなら実装がある", not base_only,
+              f"基底のまま: {base_only}")
+
+# 逆向き: 名乗るだけで実装しないソースを検知できること
+class _Liar(sources.Source):
+    name = "_liar"
+    supports_account_add = True        # 名乗るだけ
+
+    def from_sql(self):
+        return "FROM tweets t JOIN accounts a ON t.screen_name = a.screen_name"
+
+
+_l = _Liar()
+_lie = [n for n in ("add_account", "remove_account")
+        if getattr(type(_l), n, None) is getattr(sources.Source, n, None)]
+check("名乗るだけの出自を検知できる", len(_lie) == 2, str(_lie))
+
 # 逆向き: 埋め忘れたソースを作ると検知できること
 class _Half(sources.Source):
     name = "_half"

@@ -70,7 +70,9 @@ textarea { resize: vertical; min-height: 120px; font-family: monospace; font-siz
 .msg.err { background: rgba(244,33,46,0.12); color: #f4212e; display: block; }
 
 .account-row {
-    display: flex; align-items: center; gap: 10px;
+    /* 編集欄を開くと行が伸びる。center のままだとボタンが上下中央に
+       浮いて、どの行のボタンか分かりにくくなる */
+    display: flex; align-items: flex-start; gap: 10px;
     padding: 10px 0; border-bottom: 1px solid var(--border); font-size: 13px;
 }
 .account-row:last-child { border-bottom: none; }
@@ -80,6 +82,35 @@ textarea { resize: vertical; min-height: 120px; font-family: monospace; font-siz
 .account-cats { display: flex; gap: 4px; margin-top: 3px; flex-wrap: wrap; }
 .mini-pill { font-size: 10px; background: var(--bg); border: 1px solid var(--border); color: var(--text-dim); padding: 1px 6px; border-radius: 8px; }
 .account-count { font-size: 12px; color: var(--text-dim); }
+
+.src-tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+.src-tab {
+    padding: 5px 14px; border-radius: 999px; font-size: 13px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--text-dim);
+}
+.src-tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.src-pane { display: none; }
+.src-pane.on { display: block; }
+.row-btns { display: flex; gap: 6px; align-items: center; padding-top: 2px; }
+.btn-sub {
+    background: var(--surface); color: var(--text); border: 1px solid var(--border);
+    padding: 4px 10px; font-size: 12px; margin: 0; border-radius: 8px;
+    cursor: pointer; font-family: inherit;
+}
+.btn-sub:hover { background: var(--surface-hover); }
+.btn-sub:disabled { opacity: 0.5; cursor: not-allowed; }
+.edit-box {
+    display: none; padding: 10px 0 2px; border-top: 1px dashed var(--border);
+    margin-top: 8px;
+}
+.edit-box.on { display: block; }
+.off-note { font-size: 12px; color: var(--text-dim); padding: 8px 0; }
+.warn {
+    font-size: 12px; background: rgba(255,212,0,0.12); color: #a07800;
+    border-radius: 8px; padding: 8px 12px; margin-top: 8px; line-height: 1.5;
+}
+[data-theme="dark"] .warn { color: #ffd400; }
 
 .hint { font-size: 12px; color: var(--text-dim); margin-top: 6px; line-height: 1.5; }
 .hint code { background: var(--bg); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; font-size: 11px; }
@@ -93,117 +124,329 @@ textarea { resize: vertical; min-height: 120px; font-family: monospace; font-siz
 </header>
 
 <main>
-    <!-- アカウント追加 -->
-    <div class="section">
-        <h2>➕ 監視対象アカウントを追加</h2>
-        <label>ユーザー名（@は不要）</label>
-        <input type="text" id="add-screen-name" placeholder="例: jack">
-        <label>表示名</label>
-        <input type="text" id="add-display-name" placeholder="例: 根本凪">
-        <label>カテゴリ（複数選択可）</label>
-        <div class="cat-checks" id="add-cats">
-            {% for cat in all_categories %}
-            <label class="cat-check">
-                <input type="checkbox" value="{{ cat }}"> {{ cat }}
-            </label>
-            {% endfor %}
+    <!-- 出自の切り替え。追加できる出自だけが並ぶ -->
+    <div class="src-tabs">
+        {% for g in groups %}
+        <div class="src-tab {% if loop.first %}on{% endif %}"
+             data-src="{{ g.name }}" onclick="pickSource('{{ g.name }}')">
+            {{ g.label }}{% if not g.available %}（読めません）{% endif %}
         </div>
-        <button class="btn" onclick="addAccount()">追加する</button>
-        <div class="msg" id="add-msg"></div>
-        <div class="hint">追加後、次回スクレイプ（15分おき）から取得が始まります。すぐ取得したい場合はサーバーで手動スクレイプを実行してください:<br><code>docker exec -it x-ray-worker python scraper.py</code></div>
+        {% endfor %}
     </div>
 
-    <!-- クッキー更新 -->
-    <div class="section">
-        <h2>🍪 クッキー更新 <span style="font-size:12px;color:var(--text-dim);font-weight:normal">（現在 {{ cookie_count }} 垢登録済み）</span></h2>
-        <label>クッキー情報（1行1アカウント、タブ区切り）</label>
-        <textarea id="cookies-text" placeholder="username1&#9;auth_token=xxxx; ct0=yyyy&#10;username2&#9;auth_token=xxxx; ct0=yyyy"></textarea>
-        <label style="display:flex;align-items:center;gap:8px;font-weight:normal;cursor:pointer">
-            <input type="checkbox" id="cookies-merge" checked style="width:auto;margin:0">
-            <span>貼った垢だけ更新する（貼らなかった垢はそのまま残す）</span>
-        </label>
-        <button class="btn" onclick="updateCookies()">クッキーを保存</button>
-        <div class="msg" id="cookies-msg"></div>
-        <div class="hint">
-            取得方法: ブラウザのプライベートウィンドウでXにログイン → F12 → ストレージ/Application → Cookie → x.com<br>
-            <code>auth_token</code> と <code>ct0</code> の値をコピーして上記形式で貼り付け。<br>
-            チェックを<strong>外す</strong>と貼った内容で全置き換えになり、貼らなかった垢の行は消えます。<br>
-            保存後、サーバーで <code>docker exec -it x-ray-worker python scraper.py add-cookies</code> を実行してください。
-        </div>
-    </div>
+    {% for g in groups %}
+    <div class="src-pane {% if loop.first %}on{% endif %}" data-pane="{{ g.name }}">
 
-    <!-- アカウント一覧 -->
-    <div class="section">
-        <h2>📋 登録済みアカウント（{{ accounts|length }}件）</h2>
-        <div id="account-list">
-            {% for a in accounts %}
-            <div class="account-row" data-sn="{{ a.screen_name }}">
+        {% if not g.available %}
+        <div class="section">
+            <div class="off-note">
+                {{ g.label }} のアーカイブを読めません。設定（<code>.env</code>）か
+                データの場所を確認してください。
+            </div>
+        </div>
+        {% else %}
+
+        <!-- アカウント追加 -->
+        <div class="section">
+            <h2>➕ {{ g.label }} の監視対象を追加</h2>
+            <label>ユーザー名（@は不要）</label>
+            <input type="text" class="f-handle" placeholder="例: jack">
+            {% if g.wants_display_name %}
+            <label>表示名（任意・空ならユーザー名を使う）</label>
+            <input type="text" class="f-name" placeholder="例: Jack">
+            {% else %}
+            {# IGの表示名は取得時に本人のプロフィールから入る #}
+            {% endif %}
+            <label>カテゴリ（任意・あとから編集できる）</label>
+            <div class="cat-checks f-cats">
+                {% for cat in all_categories %}
+                <label class="cat-check">
+                    <input type="checkbox" value="{{ cat }}"> {{ cat }}
+                </label>
+                {% endfor %}
+            </div>
+            <button class="btn" onclick="addAccount('{{ g.name }}', this)">
+                追加する</button>
+            <div class="msg m-add"></div>
+            <div class="hint">
+                {% if g.name == 'x' %}
+                追加後、次回スクレイプ（15分おき）から取得が始まります。すぐ取得したい場合:<br>
+                <code>docker exec -it x-ray-worker python scraper.py</code>
+                {% else %}
+                追加後、次回の巡回（既定6時間おき）から取得が始まります。<br>
+                <strong>過去の投稿は別操作です。</strong>一覧の「さかのぼり登録」を押し、
+                常駐ワーカーを上げてください:<br>
+                <code>docker compose --profile ig-backfill up -d ig-backfill-worker</code>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- アカウント一覧 -->
+        <div class="section">
+            <h2>📋 {{ g.label }} の登録済み（{{ g.accounts|length }}件）</h2>
+            {% for a in g.accounts %}
+            <div class="account-row" data-handle="{{ a.handle }}"
+                 data-src="{{ g.name }}">
                 <div class="account-info">
                     <span class="account-name">{{ a.display_name }}</span>
-                    <span class="account-handle">@{{ a.screen_name }}</span>
+                    <span class="account-handle">@{{ a.handle }}</span>
+                    {% if a.muted %}<span class="mini-pill">ミュート中</span>{% endif %}
                     <div class="account-cats">
                         {% for c in a.categories %}
                         <span class="mini-pill">{{ c }}</span>
                         {% endfor %}
+                        {% if not a.categories %}
+                        <span class="mini-pill">カテゴリ未設定</span>
+                        {% endif %}
+                    </div>
+
+                    <div class="edit-box">
+                        {% if g.wants_display_name %}
+                        <label>表示名</label>
+                        <input type="text" class="e-name"
+                               value="{{ a.display_name }}">
+                        {% endif %}
+                        <label>カテゴリ</label>
+                        <div class="cat-checks e-cats">
+                            {% for cat in all_categories %}
+                            <label class="cat-check
+                                {%- if cat in a.categories %} on{% endif %}">
+                                <input type="checkbox" value="{{ cat }}"
+                                  {% if cat in a.categories %}checked{% endif %}>
+                                {{ cat }}
+                            </label>
+                            {% endfor %}
+                        </div>
+                        <button class="btn" onclick="saveAccount(this)">
+                            保存する</button>
+                        <div class="msg m-edit"></div>
                     </div>
                 </div>
-                <button class="btn btn-danger" onclick="deleteAccount('{{ a.screen_name }}', this)">削除</button>
+                <div class="row-btns">
+                    <button class="btn-sub" onclick="toggleEdit(this)">編集</button>
+                    {% if g.supports_backfill %}
+                    <button class="btn-sub" onclick="addBackfill(this)">
+                        さかのぼり登録</button>
+                    {% endif %}
+                    <button class="btn btn-danger" onclick="removeAccount(this)">
+                        {% if g.remove_effect == 'delete' %}削除{% else %}監視をやめる{% endif %}
+                    </button>
+                </div>
             </div>
             {% endfor %}
+            {% if not g.accounts %}
+            <div class="off-note">まだ登録がありません。</div>
+            {% endif %}
+
+            {% if g.remove_effect == 'hide' %}
+            <div class="warn">
+                「監視をやめる」は保存済みの投稿を<strong>消しません</strong>が、
+                一覧には出なくなります（表示は監視対象だけに絞っているため）。
+                登録し直せばカテゴリごと戻ります。
+            </div>
+            {% else %}
+            <div class="warn">
+                「削除」は<strong>保存済みのポストも消えます。戻せません。</strong>
+                取得を止めるだけにしたい場合は、いまのところ
+                <code>data/accounts.json</code> を直接編集してください。
+            </div>
+            {% endif %}
         </div>
+        {# クッキーは X の取得に使うもの。IGの枠に出ていると紛らわしいので
+           X の枠の中に置く #}
+        {% if g.name == 'x' %}
+        <!-- クッキー更新 -->
+        <div class="section">
+            <h2>🍪 クッキー更新 <span style="font-size:12px;color:var(--text-dim);font-weight:normal">（現在 {{ cookie_count }} 垢登録済み）</span></h2>
+            <label>クッキー情報（1行1アカウント、タブ区切り）</label>
+            <textarea id="cookies-text" placeholder="username1&#9;auth_token=xxxx; ct0=yyyy&#10;username2&#9;auth_token=xxxx; ct0=yyyy"></textarea>
+            <label style="display:flex;align-items:center;gap:8px;font-weight:normal;cursor:pointer">
+                <input type="checkbox" id="cookies-merge" checked style="width:auto;margin:0">
+                <span>貼った垢だけ更新する（貼らなかった垢はそのまま残す）</span>
+            </label>
+            <button class="btn" onclick="updateCookies()">クッキーを保存</button>
+            <div class="msg" id="cookies-msg"></div>
+            <div class="hint">
+                取得方法: ブラウザのプライベートウィンドウでXにログイン → F12 → ストレージ/Application → Cookie → x.com<br>
+                <code>auth_token</code> と <code>ct0</code> の値をコピーして上記形式で貼り付け。<br>
+                チェックを<strong>外す</strong>と貼った内容で全置き換えになり、貼らなかった垢の行は消えます。<br>
+                保存後、サーバーで <code>docker exec -it x-ray-worker python scraper.py add-cookies</code> を実行してください。
+            </div>
+        </div>        {% endif %}
+
+        {% endif %}
     </div>
+    {% endfor %}
+
 </main>
 
 <script>
-// カテゴリチェックボックスのトグル表示
-document.querySelectorAll('.cat-check').forEach(el => {
-    const cb = el.querySelector('input');
-    cb.addEventListener('change', () => el.classList.toggle('checked', cb.checked));
-});
+// カテゴリのチェック表示。追加フォームと編集欄の両方で使う
+function wireCats(root) {
+    root.querySelectorAll('.cat-check').forEach(el => {
+        const cb = el.querySelector('input');
+        if (cb.dataset.wired) return;
+        cb.dataset.wired = '1';
+        el.classList.toggle('checked', cb.checked);
+        cb.addEventListener('change',
+            () => el.classList.toggle('checked', cb.checked));
+    });
+}
+wireCats(document);
 
-async function addAccount() {
-    const sn = document.getElementById('add-screen-name').value.trim();
-    const dn = document.getElementById('add-display-name').value.trim();
-    const cats = [...document.querySelectorAll('#add-cats input:checked')].map(c => c.value);
-    const msg = document.getElementById('add-msg');
-
-    if (!sn || !dn || cats.length === 0) {
-        msg.className = 'msg err'; msg.textContent = 'すべての項目を入力してください';
-        return;
+// 出自の切り替え
+function pickSource(name) {
+    document.querySelectorAll('.src-tab').forEach(
+        t => t.classList.toggle('on', t.dataset.src === name));
+    document.querySelectorAll('.src-pane').forEach(
+        p => p.classList.toggle('on', p.dataset.pane === name));
+    try { localStorage.setItem('xray-manage-src', name); } catch (e) {}
+}
+try {
+    const saved = localStorage.getItem('xray-manage-src');
+    if (saved && document.querySelector(`.src-pane[data-pane="${saved}"]`)) {
+        pickSource(saved);
     }
+} catch (e) {}
+
+function show(el, ok, text) {
+    el.className = 'msg ' + (ok ? 'ok' : 'err');
+    el.textContent = text;
+}
+
+function picked(box) {
+    return [...box.querySelectorAll('input:checked')].map(c => c.value);
+}
+
+async function post(url, fd) {
+    const res = await fetch(url, { method: 'POST', body: fd });
+    return await res.json();
+}
+
+async function addAccount(src, btn) {
+    const pane = btn.closest('.src-pane');
+    const msg = pane.querySelector('.m-add');
+    const handleEl = pane.querySelector('.f-handle');
+    const nameEl = pane.querySelector('.f-name');
+    const handle = handleEl.value.trim().replace(/^@/, '');
+    if (!handle) { show(msg, false, 'ユーザー名を入れてください'); return; }
 
     const fd = new FormData();
-    fd.set('screen_name', sn);
-    fd.set('display_name', dn);
-    cats.forEach(c => fd.append('categories', c));
+    fd.set('source', src);
+    fd.set('screen_name', handle);
+    if (nameEl) fd.set('display_name', nameEl.value.trim());
+    // カテゴリは任意。1つも選ばなくても送る
+    picked(pane.querySelector('.f-cats')).forEach(c => fd.append('categories', c));
 
+    btn.disabled = true;
     try {
-        const res = await fetch('/api/account/add', { method: 'POST', body: fd });
-        const data = await res.json();
-        if (data.ok) {
-            msg.className = 'msg ok'; msg.textContent = `@${sn} を追加しました`;
-            setTimeout(() => location.reload(), 800);
+        const d = await post('/api/account/add', fd);
+        if (d.ok) {
+            show(msg, true, `@${handle} を追加しました。再読み込みします…`);
+            setTimeout(() => location.reload(), 700);
         } else {
-            msg.className = 'msg err'; msg.textContent = data.error;
+            show(msg, false, d.error);
         }
     } catch (e) {
-        msg.className = 'msg err'; msg.textContent = '通信エラー: ' + e;
+        show(msg, false, '通信エラー: ' + e);
+    } finally {
+        btn.disabled = false;
     }
 }
 
-async function deleteAccount(sn, btn) {
-    if (!confirm(`@${sn} を削除しますか？（保存済みポストも削除されます）`)) return;
+function toggleEdit(btn) {
+    const box = btn.closest('.account-row').querySelector('.edit-box');
+    box.classList.toggle('on');
+    if (box.classList.contains('on')) wireCats(box);
+}
+
+async function saveAccount(btn) {
+    const row = btn.closest('.account-row');
+    const box = row.querySelector('.edit-box');
+    const msg = box.querySelector('.m-edit');
+    const nameEl = box.querySelector('.e-name');
+
     const fd = new FormData();
-    fd.set('screen_name', sn);
+    fd.set('source', row.dataset.src);
+    fd.set('screen_name', row.dataset.handle);
+    if (nameEl) fd.set('display_name', nameEl.value.trim());
+    // カテゴリは「送った分で置き換える」。全部外した状態も保存できるよう、
+    // 1つも選んでいなくても set_categories を立てて意思を伝える
+    fd.set('set_categories', '1');
+    picked(box.querySelector('.e-cats')).forEach(c => fd.append('categories', c));
+
+    btn.disabled = true;
     try {
-        const res = await fetch('/api/account/delete', { method: 'POST', body: fd });
-        const data = await res.json();
-        if (data.ok) {
-            btn.closest('.account-row').remove();
+        const d = await post('/api/account/update', fd);
+        if (d.ok) {
+            show(msg, true, '保存しました。再読み込みします…');
+            setTimeout(() => location.reload(), 700);
         } else {
-            alert(data.error);
+            show(msg, false, d.error);
         }
-    } catch (e) { alert('通信エラー: ' + e); }
+    } catch (e) {
+        show(msg, false, '通信エラー: ' + e);
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+async function addBackfill(btn) {
+    const row = btn.closest('.account-row');
+    const h = row.dataset.handle;
+    if (!confirm(
+        `@${h} の過去投稿をさかのぼる対象に登録しますか？\n\n`
+        + '登録するだけで、取得はまだ始まりません。\n'
+        + 'サーバーで常駐ワーカーを上げてください:\n'
+        + 'docker compose --profile ig-backfill up -d ig-backfill-worker')) return;
+
+    const fd = new FormData();
+    fd.set('source', row.dataset.src);
+    fd.set('screen_name', h);
+    btn.disabled = true;
+    try {
+        const d = await post('/api/backfill/add', fd);
+        if (d.ok) {
+            btn.textContent = '登録済み';
+            alert(`@${h} を登録しました。進み具合は /status で見られます。`);
+        } else {
+            alert(d.error);
+            btn.disabled = false;
+        }
+    } catch (e) {
+        alert('通信エラー: ' + e);
+        btn.disabled = false;
+    }
+}
+
+async function removeAccount(btn) {
+    const row = btn.closest('.account-row');
+    const h = row.dataset.handle;
+    const src = row.dataset.src;
+    // 消え方が出自によって違うので、文面も変える
+    const destructive = btn.textContent.trim() === '削除';
+    const q = destructive
+        ? `@${h} を削除しますか？\n\n保存済みのポストも消えます。戻せません。`
+        : `@${h} の監視をやめますか？\n\n保存済みの投稿は消えませんが、`
+          + '一覧には出なくなります。登録し直せば戻ります。';
+    if (!confirm(q)) return;
+
+    const fd = new FormData();
+    fd.set('source', src);
+    fd.set('screen_name', h);
+    btn.disabled = true;
+    try {
+        const d = await post('/api/account/delete', fd);
+        if (d.ok) {
+            row.remove();
+        } else {
+            alert(d.error);
+            btn.disabled = false;
+        }
+    } catch (e) {
+        alert('通信エラー: ' + e);
+        btn.disabled = false;
+    }
 }
 
 async function updateCookies() {

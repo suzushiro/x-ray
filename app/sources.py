@@ -266,6 +266,51 @@ class Source:
     def muted_accounts(self, conn):
         return []
 
+    # ---- 監視対象の管理 ----------------------------------------------
+    #
+    # 画面から増やせる出自だけが supports_account_add を名乗る。
+    # 外から読んでいるだけのアーカイブに書き込むと向こうを壊すので、
+    # 能力で判定する（ミュートと同じ考え方）。
+
+    supports_account_add = False
+
+    # 監視をやめたときに保存済みの投稿がどうなるか。
+    # 画面で警告の文面を変えるために持つ（黙って消えるのが一番困る）。
+    #   "delete" … 保存済みの投稿も消える（戻せない）
+    #   "hide"   … 一覧から消えるだけ。登録し直せば戻る
+    remove_effect = "hide"
+
+    # さかのぼり取得（過去投稿）に対応しているか
+    supports_backfill = False
+
+    def list_accounts(self, conn):
+        """
+        監視対象の一覧。画面に出す形の dict を返す。
+
+        キー: handle / display_name / categories(list) / last_at / source
+        """
+        return []
+
+    def available_categories(self, conn):
+        """カテゴリの選択肢。"""
+        return []
+
+    def add_account(self, handle, display_name="", categories=()):
+        """(ok, エラー文) を返す。カテゴリは任意（後から付けられる）。"""
+        return False, "この出自ではアカウントを追加できません"
+
+    def update_account(self, handle, display_name=None, categories=None):
+        """渡されたものだけ更新する。(ok, エラー文)。"""
+        return False, "この出自ではアカウントを編集できません"
+
+    def remove_account(self, handle):
+        """監視をやめる。(ok, エラー文)。効果は remove_effect のとおり。"""
+        return False, "この出自ではアカウントを削除できません"
+
+    def add_backfill(self, handle):
+        """さかのぼり取得の対象に加える。(ok, エラー文)。"""
+        return False, "この出自にさかのぼりはありません"
+
     # ---- メディアの配信 ----------------------------------------------
 
     def media_dirs(self):
@@ -352,6 +397,119 @@ class XSource(Source):
     # 索引は tweets 本体より大きい（23万行で本体25MBに対し30〜44MB）。
     # LIKE + LIMIT は同じ規模で 0.1ms、全件でも62msだったので、
     # 索引を持つ意味が無い。tweets_fts は v58 で撤去した。
+
+    # --- 監視対象の管理（X） ---
+    #
+    # 真のマスタは data/accounts.json。DB の accounts はそれを流し込んだもの。
+    # 片方だけ書くと、次の起動やシードで巻き戻るので必ず両方に書く。
+
+    supports_account_add = True
+
+    # X側の削除は保存済みツイートも消す（既存の挙動）。
+    # タイムラインが accounts との INNER JOIN なので、行を残しても
+    # 表示は戻らず、中途半端な状態になるため。
+    remove_effect = "delete"
+
+    def list_accounts(self, conn):
+        import seed_accounts
+        accounts, _cats = seed_accounts._load_from_json()
+        last = {r["screen_name"]: r["last_scraped_at"] for r in conn.execute(
+            "SELECT screen_name, last_scraped_at FROM accounts")}
+        return [{"handle": sn, "display_name": dn, "categories": list(cats),
+                 "last_at": last.get(sn), "source": self.name}
+                for sn, dn, cats in accounts]
+
+    def available_categories(self, conn):
+        import seed_accounts
+        _accounts, cats = seed_accounts._load_from_json()
+        return list(cats)
+
+    def _write(self, accounts, cats):
+        import seed_accounts
+        seed_accounts.save_to_json(accounts, cats)
+
+    def add_account(self, handle, display_name="", categories=()):
+        import seed_accounts
+        from db import get_conn
+        handle = (handle or "").strip().lstrip("@")
+        if not handle:
+            return False, "ユーザー名を入れてください"
+        accounts, cats = seed_accounts._load_from_json()
+        if any(a[0].lower() == handle.lower() for a in accounts):
+            return False, f"@{handle} は既に登録済みです"
+
+        # 表示名は任意。空ならユーザー名を使う（後から編集できる）。
+        # X のスクレイパーは accounts.display_name を更新しないので、
+        # ここで入れた値がそのまま画面に出る。
+        display_name = (display_name or "").strip() or handle
+        categories = list(categories or [])
+
+        accounts.append((handle, display_name, categories))
+        self._write(accounts, cats)
+
+        conn = get_conn()
+        try:
+            conn.execute("""
+                INSERT INTO accounts (screen_name, display_name, categories)
+                VALUES (?,?,?)
+                ON CONFLICT(screen_name) DO UPDATE SET
+                    display_name=excluded.display_name,
+                    categories=excluded.categories
+            """, (handle, display_name,
+                  json.dumps(categories, ensure_ascii=False)))
+            conn.commit()
+        finally:
+            conn.close()
+        return True, ""
+
+    def update_account(self, handle, display_name=None, categories=None):
+        import seed_accounts
+        from db import get_conn
+        handle = (handle or "").strip().lstrip("@")
+        accounts, cats = seed_accounts._load_from_json()
+        found = False
+        out = []
+        for sn, dn, cs in accounts:
+            if sn.lower() == handle.lower():
+                found = True
+                if display_name is not None and display_name.strip():
+                    dn = display_name.strip()
+                if categories is not None:
+                    cs = list(categories)
+                sn_keep, dn, cs = sn, dn, cs
+                out.append((sn_keep, dn, cs))
+            else:
+                out.append((sn, dn, cs))
+        if not found:
+            return False, f"@{handle} は登録されていません"
+        self._write(out, cats)
+
+        new = next(a for a in out if a[0].lower() == handle.lower())
+        conn = get_conn()
+        try:
+            conn.execute(
+                "UPDATE accounts SET display_name=?, categories=?"
+                " WHERE screen_name=?",
+                (new[1], json.dumps(new[2], ensure_ascii=False), new[0]))
+            conn.commit()
+        finally:
+            conn.close()
+        return True, ""
+
+    def remove_account(self, handle):
+        import seed_accounts
+        from db import get_conn
+        handle = (handle or "").strip().lstrip("@")
+        accounts, cats = seed_accounts._load_from_json()
+        self._write([a for a in accounts if a[0] != handle], cats)
+        conn = get_conn()
+        try:
+            conn.execute("DELETE FROM accounts WHERE screen_name=?", (handle,))
+            conn.execute("DELETE FROM tweets WHERE screen_name=?", (handle,))
+            conn.commit()
+        finally:
+            conn.close()
+        return True, ""
 
     def owner_profile(self, conn, owner):
         acc = conn.execute("SELECT * FROM accounts WHERE screen_name = ?",
@@ -554,6 +712,200 @@ class IgSource(Source):
 
     def media_dirs(self):
         return [self._b.IG_CACHE_DIR] if self._b.IG_CACHE_DIR else []
+
+    # --- 監視対象の管理（IG） ---
+    #
+    # ig-ray の accounts テーブルを直接書く。CLI（`ig-accounts add`）と
+    # 同じ表なので、どちらから入れても同じ状態になる。
+    # 読み取り用の接続は query_only なので、書くときだけ別に開く。
+
+    supports_account_add = True
+    supports_backfill = True
+
+    # 監視をやめても投稿は消さない。is_target を 0 にするだけなので、
+    # 登録し直せば一覧に戻る（カテゴリも残る）。
+    #
+    # ただし **一覧からは消える**。表示は is_target=1 のホワイトリストで
+    # 絞っているため。消えるのが「ファイルごと」ではなく「表示から」だと
+    # 分かるように、画面の文面を remove_effect で変える。
+    remove_effect = "hide"
+
+    def list_accounts(self, conn):
+        if not self.available(conn):
+            return []
+        S = self.schema
+        cols = self._b._columns(conn, "accounts")
+        muted = "COALESCE(is_muted, 0)" if "is_muted" in cols else "0"
+        rows = conn.execute(f"""
+            SELECT a.username, a.full_name, a.categories_json,
+                   {muted} AS is_muted,
+                   (SELECT MAX(date_utc) FROM {S}.posts p
+                     WHERE p.owner_username = a.username) AS last_at
+            FROM {S}.accounts a
+            WHERE COALESCE(a.is_target, 0) = 1
+            ORDER BY a.username
+        """).fetchall()
+        return [{"handle": r["username"],
+                 "display_name": r["full_name"] or r["username"],
+                 "categories": _json_list(r["categories_json"]),
+                 "muted": bool(r["is_muted"]),
+                 "last_at": r["last_at"], "source": self.name}
+                for r in rows]
+
+    def available_categories(self, conn):
+        """
+        選択肢は X 側と同じものを出す。IG 側に別の一覧を持たせると
+        同じ意味のカテゴリが2つに分かれて、絞り込みが噛み合わなくなる。
+        """
+        import seed_accounts
+        _accounts, cats = seed_accounts._load_from_json()
+        used = set()
+        if self.available(conn):
+            for a in self.list_accounts(conn):
+                used.update(a["categories"])
+        return sorted(set(cats) | used)
+
+    def add_account(self, handle, display_name="", categories=()):
+        handle = self.normalize_owner((handle or "").strip().lstrip("@"))
+        if not handle:
+            return False, "ユーザー名を入れてください"
+        conn = self._b.write_conn()
+        if conn is None:
+            return False, "IGのアーカイブに書き込めません"
+        try:
+            # 書き込み用接続には ATTACH が無いので columns_of を使う。
+            # _columns（スキーマ名付き）だと黙って空集合になり、
+            # 「対応していません」と誤って断ってしまう。
+            cols = self._b.columns_of(conn, "accounts")
+            if "is_target" not in cols:
+                return False, "このIGのDBは監視対象の管理に対応していません"
+            cur = conn.execute(
+                "SELECT COALESCE(is_target,0) AS t FROM accounts"
+                " WHERE username=?", (handle,)).fetchone()
+            if cur and cur["t"]:
+                return False, f"@{handle} は既に登録済みです"
+
+            cats = json.dumps(list(categories or []), ensure_ascii=False)
+            sets = ["is_target = 1"]
+            params = []
+            # 既存の行を戻すときは、カテゴリを渡されていなければ触らない。
+            # 行を残しているのは「カテゴリごと戻せる」ようにするためなので、
+            # 無条件に上書きすると残した意味が無くなる（実際に消した）。
+            if "categories_json" in cols and categories:
+                sets.append("categories_json = ?")
+                params.append(cats)
+            if display_name and "full_name" in cols:
+                sets.append("full_name = ?")
+                params.append(display_name.strip())
+
+            if cur:
+                # 以前に外したアカウント。行を残しているので戻すだけ
+                conn.execute(
+                    f"UPDATE accounts SET {', '.join(sets)} WHERE username=?",
+                    (*params, handle))
+            else:
+                fields = ["username", "is_target"]
+                values = [handle, 1]
+                if "categories_json" in cols:
+                    fields.append("categories_json")
+                    values.append(cats)
+                if display_name and "full_name" in cols:
+                    fields.append("full_name")
+                    values.append(display_name.strip())
+                conn.execute(
+                    f"INSERT INTO accounts ({', '.join(fields)})"
+                    f" VALUES ({', '.join('?' * len(fields))})", values)
+            conn.commit()
+            return True, ""
+        except Exception as e:
+            return False, f"追加できませんでした: {type(e).__name__}: {e}"
+        finally:
+            conn.close()
+
+    def update_account(self, handle, display_name=None, categories=None):
+        handle = self.normalize_owner((handle or "").strip().lstrip("@"))
+        conn = self._b.write_conn()
+        if conn is None:
+            return False, "IGのアーカイブに書き込めません"
+        try:
+            cols = self._b.columns_of(conn, "accounts")
+            sets, params = [], []
+            if categories is not None and "categories_json" in cols:
+                sets.append("categories_json = ?")
+                params.append(json.dumps(list(categories), ensure_ascii=False))
+            if display_name is not None and display_name.strip() \
+                    and "full_name" in cols:
+                sets.append("full_name = ?")
+                params.append(display_name.strip())
+            if not sets:
+                return True, ""
+            cur = conn.execute(
+                f"UPDATE accounts SET {', '.join(sets)} WHERE username=?",
+                (*params, handle))
+            conn.commit()
+            if not cur.rowcount:
+                return False, f"@{handle} は登録されていません"
+            return True, ""
+        except Exception as e:
+            return False, f"編集できませんでした: {type(e).__name__}: {e}"
+        finally:
+            conn.close()
+
+    def remove_account(self, handle):
+        """
+        監視をやめる。**行も投稿も消さない**（is_target を 0 にするだけ）。
+
+        CLI の `remove` は accounts から行を消すが、ここでは残す。
+        カテゴリを覚えたまま戻せるようにするため。
+        """
+        handle = self.normalize_owner((handle or "").strip().lstrip("@"))
+        conn = self._b.write_conn()
+        if conn is None:
+            return False, "IGのアーカイブに書き込めません"
+        try:
+            cur = conn.execute(
+                "UPDATE accounts SET is_target = 0 WHERE username=?",
+                (handle,))
+            conn.commit()
+            if not cur.rowcount:
+                return False, f"@{handle} は登録されていません"
+            return True, ""
+        except Exception as e:
+            return False, f"外せませんでした: {type(e).__name__}: {e}"
+        finally:
+            conn.close()
+
+    def add_backfill(self, handle):
+        """
+        さかのぼり取得の対象に加える。**取得は始まらない。**
+
+        常駐ワーカー（ig-backfill-worker）を上げたときに進む。
+        ここで勝手に始めないのは、イテレータを生かしたまま常駐させる
+        必要があり、1回こっきりの起動では毎回1ページ目を取り直して
+        リクエストが倍増するため。
+        """
+        handle = self.normalize_owner((handle or "").strip().lstrip("@"))
+        conn = self._b.write_conn()
+        if conn is None:
+            return False, "IGのアーカイブに書き込めません"
+        try:
+            if not self._b.columns_of(conn, "backfill_jobs"):
+                return False, "このIGのDBはさかのぼりに対応していません"
+            cur = conn.execute(
+                "SELECT status FROM backfill_jobs WHERE username=?",
+                (handle,)).fetchone()
+            if cur:
+                return False, (f"@{handle} は既に登録済みです"
+                               f"（状態: {cur['status']}）")
+            conn.execute(
+                "INSERT INTO backfill_jobs (username, status) VALUES (?, ?)",
+                (handle, "queued"))
+            conn.commit()
+            return True, ""
+        except Exception as e:
+            return False, f"登録できませんでした: {type(e).__name__}: {e}"
+        finally:
+            conn.close()
 
     def owner_profile(self, conn, owner):
         acc = conn.execute(
