@@ -524,46 +524,58 @@ async function tmbResetPreset(ev) {
     }
 }
 
-// IGのミュート。取得も表示も止まるので、必ず確認してから。
-async function igMute(btn, username) {
-    if (!confirm(`@${username} をミュートしますか？\n\n`
-                 + 'ミュート中は取得も表示もされません。\n'
-                 + 'この設定はIG-Rayと共有され、「🔇 IGミュート」から解除できます。')) {
-        return;
-    }
-    btn.disabled = true;
+// ミュートの設定／解除。出自は呼び出し側が渡す。
+//
+// **source は必ず送る。** 名前の形から出自を当てる作りに任せると、
+// 接頭辞の無い名前が全部 X 行きになって別の出自が黙って効かなくなる。
+async function muteSet(btn, username, source, muted) {
+    if (btn) btn.disabled = true;
     const fd = new FormData();
     fd.set('username', username);
-    fd.set('muted', '1');
+    fd.set('source', source);
+    fd.set('muted', muted ? '1' : '0');
+    const ng = muted ? 'ミュートできませんでした' : '解除できませんでした';
     try {
         const res = await fetch('/api/mute', { method: 'POST', body: fd });
         const data = await res.json();
-        if (!data.ok) { alert(data.error || 'ミュートできませんでした'); btn.disabled = false; return; }
-        // 画面からも消す。再読み込みを待たせない。
-        document.querySelectorAll('.tweet').forEach((el) => {
-            const h = el.querySelector('.tweet-handle');
-            if (h && h.textContent.replace('@', '') === username) el.remove();
-        });
+        if (!data.ok) {
+            // ミュート画面では行内に、タイムラインではダイアログで知らせる
+            if (typeof muteNote === 'function') muteNote(source, false, data.error || ng);
+            else alert(data.error || ng);
+            if (btn) btn.disabled = false;
+            return false;
+        }
     } catch (e) {
-        alert('ミュートできませんでした');
-        btn.disabled = false;
+        if (typeof muteNote === 'function') muteNote(source, false, ng);
+        else alert(ng);
+        if (btn) btn.disabled = false;
+        return false;
     }
+    // ミュート画面なら一覧を作り直す。タイムラインからなら
+    // 該当カードを落として再読み込みを待たせない。
+    if (typeof muteNote === 'function') { location.reload(); return true; }
+    let removed = 0;
+    document.querySelectorAll('.tweet').forEach((el) => {
+        const hit = [...el.querySelectorAll(
+            '.tweet-handle, .tweet-name, .quoted-handle, .rt-header a')].some(
+            (h) => h.textContent.trim().replace(/^@/, '').toLowerCase()
+                   === username.toLowerCase());
+        if (hit) { el.remove(); removed++; }
+    });
+    if (!removed) location.reload();
+    return true;
 }
 
-async function igUnmute(btn, username) {
-    btn.disabled = true;
-    const fd = new FormData();
-    fd.set('username', username);
-    fd.set('muted', '0');
-    try {
-        const res = await fetch('/api/mute', { method: 'POST', body: fd });
-        const data = await res.json();
-        if (data.ok) { location.reload(); return; }
-        alert(data.error || '解除できませんでした');
-    } catch (e) {
-        alert('解除できませんでした');
+// カードからのミュート。効果が出自で違うので、文面も分ける。
+async function muteFromCard(btn, username, source) {
+    const note = source === 'ig'
+        ? 'ミュート中は取得も表示もされません。\n'
+        : 'リポスト・引用リポストの表示から外れます（取得は止まりません）。\n';
+    if (!confirm(`@${username} をミュートしますか？\n\n` + note
+                 + '「🔇 ミュート」から解除できます。')) {
+        return;
     }
-    btn.disabled = false;
+    await muteSet(btn, username, source, 1);
 }
 
 // ナビの出自プルダウン。option の value が遷移先URLそのもの。

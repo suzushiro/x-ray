@@ -504,7 +504,10 @@ check("TLで★が点く", "marked" in c.get("/?source=ig").get_data(as_text=Tru
 _r2 = c.post("/api/bookmark/toggle", data={"tweet_id": "ig:IGAAA"}).get_json()
 check("解除できる", _r2.get("ok") and not _r2.get("bookmarked"), str(_r2))
 
-# ミュート: **ig-ray のDBに書く**ので向こうの画面とも揃う
+# ミュート: **ig-ray のDBに書く**ので向こうの画面とも揃う。
+# 旧URL（/api/ig/mute）は source を送らないので、出自が ig に固定される
+# ことも同時に確かめている（X もミュートに対応したため、名前から
+# 当てる作りだと接頭辞の無い名前が X 行きになる）
 _m = c.post("/api/ig/mute", data={"username": "ig_artist", "muted": "1"}).get_json()
 check("ミュートできる", _m.get("ok") and _m.get("muted"), str(_m))
 _chk2 = sqlite3.connect(IG_DB)
@@ -529,9 +532,13 @@ _mn = _rn.get_json() or {}
 check("/api/mute でも切り替えられる", _mn.get("ok") and _mn.get("muted"),
       f"status={_rn.status_code} {_rn.get_data(as_text=True)[:200]}")
 check("出自を返す", _mn.get("source") == "ig", str(_mn))
-# X にミュートは無い（カテゴリで出し分ける）ので断る
-_mx = c.post("/api/mute", data={"username": "alice_art", "source": "x"})
-check("Xのミュートは断る", _mx.status_code == 400, str(_mx.status_code))
+# X にもミュートはある（v61〜）が、**監視対象は伏せられない**。
+# 狙いはリポスト相手を伏せることなので、見るために登録した人を
+# 一覧から消せてしまうと、取得は続くのに出てこない状態になる。
+_mx = c.post("/api/mute", data={"username": "x_artist", "source": "x",
+                                "muted": "1"})
+check("Xの監視対象はミュートできない",
+      not (_mx.get_json() or {}).get("ok"), _mx.get_data(as_text=True)[:120])
 _m2 = c.post("/api/ig/mute", data={"username": "ig_artist", "muted": "0"}).get_json()
 check("解除できる（ミュート）", _m2.get("ok") and not _m2.get("muted"), str(_m2))
 check("TLに戻る",

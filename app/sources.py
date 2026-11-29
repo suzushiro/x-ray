@@ -30,6 +30,7 @@ UNION ALL は列名ではなく**位置**で対応するので、並びがずれ
 import json
 import os
 import shutil
+import sqlite3
 from datetime import datetime, timezone
 
 import ig_bridge
@@ -92,6 +93,10 @@ class Source:
 
     name = ""
     label = ""
+    # 幅に余裕のある場所（管理画面・ミュート画面）で使う正式な名前。
+    # タイムラインの出自切り替えは横幅が無いので短い `label` のまま。
+    # 空なら label を使う（出自を増やすとき書かなくてよい）。
+    long_label = ""
     id_prefix = ""
     post_url_prefix = ""
     _col_index = 1
@@ -156,13 +161,24 @@ class Source:
     def owns(self, post_id):
         return bool(post_id) and str(post_id).startswith(self.id_prefix)
 
-    def visibility_sql(self, conn):
+    def feed_filter_sql(self, conn):
         """
-        常に効く絞り込み（監視対象外・ミュートを伏せるなど）。
-        一覧でも検索でもユーザーページでも効かせる必要があるので、
-        カテゴリの絞り込みとは分けて持つ。
+        **どの一覧にも効く**絞り込み。投稿主のページにも効く。
+
+        X のミュート（リポスト相手を伏せる）がこれ。伏せる相手は
+        監視対象ではないので、その人のページというものが存在しない。
         """
         return "", []
+
+    def visibility_sql(self, conn):
+        """
+        タイムラインと検索に効く絞り込み。既定は feed_filter_sql と同じ。
+
+        IG の「監視対象だけ出す」はこちらだけに入れてある。投稿主の
+        ページにも効かせると、監視を外した人のページが空になって
+        「アーカイブごと消えた」ように見えるため。
+        """
+        return self.feed_filter_sql(conn)
 
     def filter_sql(self, conn, category="all", show_r18=False,
                    require_media=False):
@@ -186,6 +202,10 @@ class Source:
                    date_from=None, date_to=None):
         """1人ぶんの投稿。ユーザーページ用。"""
         where, params = [self.owner_where()], [owner]
+        feed, fp = self.feed_filter_sql(conn)
+        if feed:
+            where.append(feed)
+            params += list(fp)
         if date_from:
             where.append(f"{self.date_column()} >= ?")
             params.append(date_from)
@@ -257,8 +277,28 @@ class Source:
 
     supports_mute = False
 
+    # ミュートに「登録されていない名前」を手で足せるか。
+    #   True  … 一覧に無い相手も伏せられる（XのRT元など）
+    #   False … ミュート対象は監視対象の中だけ（IG）
+    # 画面に手入力の欄を出すかどうかの判定に使う。
+    mute_accepts_any = False
+
+    @property
+    def display_label(self):
+        """広い場所で出す名前。"""
+        return self.long_label or self.label
+
     def is_muted(self, conn, owner):
         return False
+
+    def mute_refusal(self, conn, owner):
+        """
+        この相手をミュートできない理由。できるなら None。
+
+        `set_mute` も自分で断るが、断る理由はそちらからは返らない。
+        画面に「なぜ駄目か」を出すためにここで先に見る。
+        """
+        return None
 
     def set_mute(self, owner, muted, reason=None):
         return False
@@ -372,6 +412,10 @@ class XSource(Source):
         # 「all のときだけ R18 を伏せる」が元からの仕様で、タブで R18 を
         # 選べば出る。
         where, params = [], []
+        vis, vp = self.visibility_sql(conn)
+        if vis:
+            where.append(vis)
+            params += list(vp)
         if category == "all":
             if not show_r18:
                 where.append("a.categories NOT LIKE '%\"R18\"%'")
@@ -384,6 +428,109 @@ class XSource(Source):
 
     def text_where(self, q):
         return "t.content LIKE ?", [f"%{q}%"]
+
+    # --- ミュート（リポスト相手を伏せる） ---
+    #
+    # **監視対象はミュートできない。** 狙いは「自分が見ている人が
+    # リポスト／引用した相手」を一覧に出さないことなので、監視している
+    # 本人を伏せる用途ではない。伏せたいなら監視から外すほうが素直。
+    #
+    # リポストは2つの形で保存されている:
+    #   引用RT … quoted_json に引用元の screen_name が入る
+    #   通常RT … 本文が "RT @相手: ..." で始まる（列は持たない）
+    # 両方を見る。
+
+    supports_mute = True
+    # Xのミュートは「監視していない相手のRTを伏せる」ためのものなので、
+    # 一覧に無い名前を手で足せる
+    mute_accepts_any = True
+
+    def mute_refusal(self, conn, owner):
+        # 監視対象は伏せない。取得は続くのに一覧に出てこない状態になる
+        try:
+            if conn.execute("SELECT 1 FROM accounts WHERE"
+                            " LOWER(screen_name)=LOWER(?)",
+                            ((owner or "").strip().lstrip("@"),)).fetchone():
+                return "監視対象のアカウントはミュートできません"
+        except sqlite3.Error:
+            pass
+        return None
+
+    def _muted_set(self, conn):
+        try:
+            return {r["screen_name"].lower() for r in conn.execute(
+                "SELECT screen_name FROM muted_accounts")}
+        except sqlite3.Error:
+            # 表がまだ無い（マイグレーション前）。伏せないだけで画面は出す
+            return set()
+
+    def feed_filter_sql(self, conn):
+        names = sorted(self._muted_set(conn))
+        if not names:
+            return "", []
+        ph = ",".join("?" * len(names))
+        # 引用元の取り出しは json_extract。古いSQLiteで使えないときは
+        # 伏せずに通す（画面が落ちるよりは出すほうがまし）。
+        if _has_json1(conn):
+            quoted = (f"LOWER(COALESCE("
+                      f"json_extract(t.quoted_json, '$.screen_name'), ''))"
+                      f" NOT IN ({ph})")
+        else:
+            quoted = "1=1"
+        # 通常RT: "RT @名前: " を本文の先頭から取り出す
+        plain = (f"LOWER(CASE WHEN t.content LIKE 'RT @%:%'"
+                 f" THEN substr(t.content, 5, instr(t.content, ':') - 5)"
+                 f" ELSE '' END) NOT IN ({ph})")
+        params = list(names) * (2 if _has_json1(conn) else 1)
+        return f"({quoted} AND {plain})", params
+
+    def is_muted(self, conn, owner):
+        return (owner or "").lower() in self._muted_set(conn)
+
+    def muted_accounts(self, conn):
+        # 列名は IG 側（ig_bridge.muted_accounts）と揃える。
+        # 画面は出自を問わず同じテンプレートで出すので、
+        # ここで名前が違うと理由だけ消えるような差が出る。
+        try:
+            return [dict(r) for r in conn.execute(
+                "SELECT screen_name AS username, NULL AS full_name,"
+                " COALESCE(reason, '') AS reason,"
+                " COALESCE(muted_at, '') AS muted_at"
+                " FROM muted_accounts ORDER BY screen_name")]
+        except sqlite3.Error:
+            return []
+
+    def set_mute(self, owner, muted, reason=None):
+        from db import get_conn
+        owner = (owner or "").strip().lstrip("@")
+        if not owner:
+            return False
+        conn = get_conn()
+        try:
+            if muted:
+                # 監視対象は伏せない。見るために登録した人を一覧から
+                # 消せてしまうと、取得は続くのに出てこない状態になる
+                if conn.execute("SELECT 1 FROM accounts WHERE"
+                                " LOWER(screen_name)=LOWER(?)",
+                                (owner,)).fetchone():
+                    return False
+                conn.execute(
+                    "INSERT INTO muted_accounts (screen_name, reason, muted_at)"
+                    " VALUES (?,?,?)"
+                    " ON CONFLICT(screen_name) DO UPDATE SET"
+                    " reason=excluded.reason, muted_at=excluded.muted_at",
+                    (owner, reason,
+                     datetime.now(timezone.utc).isoformat()))
+            else:
+                conn.execute("DELETE FROM muted_accounts WHERE"
+                             " LOWER(screen_name)=LOWER(?)", (owner,))
+            conn.commit()
+            return True
+        except sqlite3.Error as e:
+            print(f"[!] ミュートの変更に失敗: {e}")
+            return False
+        finally:
+            conn.close()
 
     # 全文検索（FTS5）は使わない。
     #
@@ -523,24 +670,28 @@ class XSource(Source):
         return d
 
     def owner_stats(self, conn, owner):
-        st = dict(conn.execute("""
+        # **一覧と同じ絞り込みを掛ける。** ミュートで隠した投稿を数に
+        # 入れると「4投稿」と書いてあるのに2件しか出ない、になる。
+        where, params = self.feed_filter_sql(conn)
+        cond = " AND " + where if where else ""
+        st = dict(conn.execute(f"""
             SELECT COUNT(*) as total,
-                   COALESCE(SUM(like_count), 0) as total_likes,
-                   COALESCE(SUM(retweet_count), 0) as total_rts,
-                   MIN(created_at) as oldest,
-                   MAX(created_at) as newest
-            FROM tweets WHERE screen_name = ?
-        """, (owner,)).fetchone() or {})
-        m = conn.execute("""
+                   COALESCE(SUM(t.like_count), 0) as total_likes,
+                   COALESCE(SUM(t.retweet_count), 0) as total_rts,
+                   MIN(t.created_at) as oldest,
+                   MAX(t.created_at) as newest
+            FROM tweets t WHERE t.screen_name = ?{cond}
+        """, (owner, *params)).fetchone() or {})
+        m = conn.execute(f"""
             SELECT
-              COALESCE(SUM(CASE WHEN media_json IS NOT NULL
-                                 AND media_json != '[]' THEN 1 ELSE 0 END), 0)
+              COALESCE(SUM(CASE WHEN t.media_json IS NOT NULL
+                                 AND t.media_json != '[]' THEN 1 ELSE 0 END), 0)
                 AS with_media,
-              COALESCE(SUM(CASE WHEN video_json IS NOT NULL
-                                 AND video_json != '[]' THEN 1 ELSE 0 END), 0)
+              COALESCE(SUM(CASE WHEN t.video_json IS NOT NULL
+                                 AND t.video_json != '[]' THEN 1 ELSE 0 END), 0)
                 AS with_video
-            FROM tweets WHERE screen_name = ?
-        """, (owner,)).fetchone()
+            FROM tweets t WHERE t.screen_name = ?{cond}
+        """, (owner, *params)).fetchone()
         st["with_media"] = m["with_media"]
         st["with_video"] = m["with_video"]
         return st
@@ -622,7 +773,8 @@ class IgSource(Source):
     """
 
     name = "ig"
-    label = "IG"
+    label = "IG"              # タイムラインの切り替えは幅が無いので短く
+    long_label = "Instagram"  # 管理画面・ミュート画面はこちら
     _col_index = 2
 
     def __init__(self, bridge):
@@ -1077,6 +1229,23 @@ class IgSource(Source):
     def normalize_owner(self, owner):
         """ig: が付いていても受ける。"""
         return self._b.shortcode_of(owner) or owner
+
+
+_JSON1 = {}
+
+
+def _has_json1(conn):
+    """この接続で json_extract が使えるか。一度だけ調べて覚える。"""
+    key = id(conn)
+    if key not in _JSON1:
+        try:
+            conn.execute("SELECT json_extract('{\"a\":1}', '$.a')")
+            _JSON1[key] = True
+        except sqlite3.Error:
+            _JSON1[key] = False
+        if len(_JSON1) > 64:
+            _JSON1.clear()
+    return _JSON1[key]
 
 
 def _json_list(s):

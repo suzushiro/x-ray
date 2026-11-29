@@ -133,9 +133,19 @@
             {% endif %}
             {% if t.source == 'ig' %}
             <button class="bm-btn" title="このアカウントをミュート"
-                    onclick="igMute(this, '{{ t.screen_name }}')">🔇</button>
+                    onclick="muteFromCard(this, '{{ t.screen_name }}', 'ig')">🔇</button>
             <a href="{{ t.url }}" target="_blank" class="tweet-link">Instagramで見る →</a>
             {% else %}
+            {# Xのミュートは「リポスト元」を伏せるためのもの。
+               監視対象（この投稿の主）は伏せられないので、
+               ボタンを出すのはリポスト元・引用元があるときだけ。 #}
+            {% if is_rt %}
+            <button class="bm-btn" title="@{{ rt_user }} のリポストを伏せる"
+                    onclick="muteFromCard(this, '{{ rt_user }}', 'x')">🔇</button>
+            {% elif t.quoted and t.quoted.screen_name %}
+            <button class="bm-btn" title="@{{ t.quoted.screen_name }} の引用リポストを伏せる"
+                    onclick="muteFromCard(this, '{{ t.quoted.screen_name }}', 'x')">🔇</button>
+            {% endif %}
             <a href="{{ t.url }}" target="_blank" class="tweet-link">Xで見る →</a>
             {% endif %}
         </div>

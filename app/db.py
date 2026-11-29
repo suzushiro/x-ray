@@ -162,6 +162,21 @@ SCHEMA = [
         updated_at TEXT
     )"""),
 
+    # X側のミュート。**監視対象ではないアカウント**を伏せるための表。
+    #
+    # 監視対象（accounts）はミュートできない。狙いは「自分が見ている人が
+    # リポスト／引用した相手」を一覧に出さないことなので、伏せる相手は
+    # こちら側に行を持たない。だから accounts に列を足すのではなく別表にする。
+    #
+    # IG側のミュートは ig-ray の accounts.is_muted に入る（向こうの画面と
+    # 揃えるため）。出自ごとに置き場所が違うのは意図的。
+    ("muted_accounts", """
+    CREATE TABLE IF NOT EXISTS muted_accounts (
+        screen_name TEXT PRIMARY KEY,
+        reason      TEXT,
+        muted_at    TEXT
+    )"""),
+
     # 手動で削除した画像の墓標。remote_url をキーにすることで
     # tweets / bookmarks の両方、および再スクレイプ時の再DLを一括で抑止する。
     # ここに行があれば「その画像は二度と表示も取得もしない」。
@@ -300,6 +315,17 @@ def _m5(conn):
     conn.execute("DELETE FROM scrape_log WHERE screen_name GLOB '__*__'")
 
 
+def _m7(conn):
+    """X側のミュート表を作る（v61）。"""
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS muted_accounts (
+            screen_name TEXT PRIMARY KEY,
+            reason      TEXT,
+            muted_at    TEXT
+        )
+    """)
+
+
 MIGRATIONS = [
     (1, "accounts に profile_image_url", _m1),
     (2, "tweets に video_json / reply_to_tweet_id /"
@@ -308,6 +334,7 @@ MIGRATIONS = [
     (4, "share_tokens を撤去（v54）", _m4),
     (5, "擬似アカウントの行を run_log へ移す（v58）", _m5),
     (6, "全文検索の索引 tweets_fts を撤去（v58）", _m6),
+    (7, "X側のミュート表 muted_accounts を追加（v61）", _m7),
 ]
 
 

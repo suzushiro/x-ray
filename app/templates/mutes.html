@@ -3,12 +3,31 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>IGミュート - X-Ray</title>
+<title>ミュート - X-Ray</title>
 {% include '_style.html' %}
+<style>
+.src-tabs { display: flex; gap: 6px; margin-bottom: 14px; }
+.src-tab {
+    padding: 5px 14px; border-radius: 999px; font-size: 13px; cursor: pointer;
+    border: 1px solid var(--border); background: var(--surface);
+    color: var(--text-dim);
+}
+.src-tab.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.src-pane { display: none; }
+.src-pane.on { display: block; }
+.mute-add { display: flex; gap: 8px; margin-bottom: 14px; }
+.mute-add input {
+    flex: 1; padding: 8px 10px; border-radius: 8px; font-family: inherit;
+    border: 1px solid var(--border); background: var(--bg); color: var(--text);
+}
+.mute-msg { font-size: 13px; margin-bottom: 10px; }
+.mute-msg.ok { color: var(--accent); }
+.mute-msg.err { color: #f4212e; }
+</style>
 </head>
 <body>
 <header>
-    <div class="header-left"><h1>🔇 IGミュート</h1></div>
+    <div class="header-left"><h1>🔇 ミュート</h1></div>
     <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
 </header>
 
@@ -16,27 +35,92 @@
 {% include '_nav.html' %}
 
 <main style="max-width:720px;margin:0 auto;padding:16px">
-    {% if not ig_available %}
-    <div class="health health-error">IGアーカイブを読めていません</div>
-    {% elif not accounts %}
-    <p style="color:var(--text-dim)">ミュート中のアカウントはありません。</p>
-    {% else %}
-    <p style="color:var(--text-dim);font-size:13px;margin-bottom:12px">
-        ミュート中は取得も表示もされません。この設定は IG-Ray と共有しています。
-    </p>
-    {% for a in accounts %}
-    <div class="storage-card" style="display:flex;align-items:center;gap:12px">
-        <div style="flex:1">
-            <b>{{ a.full_name or a.username }}</b>
-            <span style="color:var(--text-dim)">@{{ a.username }}</span>
-            {% if a.reason %}<div class="st-note">{{ a.reason }}</div>{% endif %}
+    <div class="src-tabs">
+        {% for g in groups %}
+        <div class="src-tab {% if loop.first %}on{% endif %}"
+             data-src="{{ g.name }}" onclick="pickMuteSource('{{ g.name }}')">
+            {{ g.label }}{% if not g.available %}（読めません）{% endif %}
         </div>
-        <button class="st-btn" onclick="igUnmute(this, '{{ a.username }}')">解除</button>
+        {% endfor %}
+    </div>
+
+    {% for g in groups %}
+    <div class="src-pane {% if loop.first %}on{% endif %}" data-pane="{{ g.name }}">
+        {% if not g.available %}
+        <div class="health health-error">{{ g.label }} のアーカイブを読めていません</div>
+        {% else %}
+
+        {% if g.accepts_any %}
+        {# Xのミュート。監視対象は伏せられない（取得は続くのに出てこなくなる） #}
+        <p style="color:var(--text-dim);font-size:13px;margin-bottom:12px">
+            ミュート中の相手は、リポスト・引用リポストの表示から外れます。
+            取得そのものは止まりません。監視対象のアカウントはミュートできません。
+        </p>
+        <div class="mute-msg" data-msg="{{ g.name }}"></div>
+        <div class="mute-add">
+            <input type="text" data-add="{{ g.name }}" placeholder="ユーザー名（@は不要）">
+            <button class="st-btn" onclick="muteAdd('{{ g.name }}', this)">追加</button>
+        </div>
+        {% else %}
+        <p style="color:var(--text-dim);font-size:13px;margin-bottom:12px">
+            ミュート中は取得も表示もされません。
+        </p>
+        <div class="mute-msg" data-msg="{{ g.name }}"></div>
+        {% endif %}
+
+        {% if not g.accounts %}
+        <p style="color:var(--text-dim)">ミュート中のアカウントはありません。</p>
+        {% else %}
+        {% for a in g.accounts %}
+        <div class="storage-card" style="display:flex;align-items:center;gap:12px">
+            <div style="flex:1">
+                {# 表示名が無い相手（Xのミュートは監視対象ではないので
+                   たいてい無い）は、同じ名前を2回出さない #}
+                {% if a.full_name %}<b>{{ a.full_name }}</b>
+                <span style="color:var(--text-dim)">@{{ a.username }}</span>
+                {% else %}<b>@{{ a.username }}</b>{% endif %}
+                {% if a.reason %}<div class="st-note">{{ a.reason }}</div>{% endif %}
+            </div>
+            <button class="st-btn"
+                    onclick="muteSet(this, '{{ a.username }}', '{{ g.name }}', 0)">解除</button>
+        </div>
+        {% endfor %}
+        {% endif %}
+
+        {% endif %}
     </div>
     {% endfor %}
-    {% endif %}
 </main>
 
 {% include '_scripts.html' %}
+<script>
+function pickMuteSource(name) {
+    document.querySelectorAll('.src-tab').forEach(
+        t => t.classList.toggle('on', t.dataset.src === name));
+    document.querySelectorAll('.src-pane').forEach(
+        p => p.classList.toggle('on', p.dataset.pane === name));
+    try { localStorage.setItem('xray-mutes-src', name); } catch (e) {}
+}
+try {
+    const saved = localStorage.getItem('xray-mutes-src');
+    if (saved && document.querySelector(`.src-pane[data-pane="${saved}"]`)) {
+        pickMuteSource(saved);
+    }
+} catch (e) {}
+
+function muteNote(source, ok, text) {
+    const el = document.querySelector(`[data-msg="${source}"]`);
+    if (!el) { if (!ok) alert(text); return; }
+    el.className = 'mute-msg ' + (ok ? 'ok' : 'err');
+    el.textContent = text;
+}
+
+async function muteAdd(source, btn) {
+    const input = document.querySelector(`[data-add="${source}"]`);
+    const name = input.value.trim().replace(/^@/, '');
+    if (!name) { muteNote(source, false, 'ユーザー名を入れてください'); return; }
+    await muteSet(btn, name, source, 1);
+}
+</script>
 </body>
 </html>

@@ -42,7 +42,7 @@ except ValueError:
 # 画面に出すバージョン。zipの採番と揃える（リリースのたびにここを上げる）。
 # APP_VERSION 環境変数で上書きできるので、手元で検証中の版に印を付けたいときは
 # compose の environment に書けばよい。
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "60"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "61"
 
 # 外部公開はしない。
 # Tumblr投稿をAPI方式に固定した時点（v35）で、一時公開URLを使う
@@ -473,7 +473,7 @@ def manage():
         cats.update(src.available_categories(ro) if ok else [])
         groups.append({
             "name": src.name,
-            "label": src.label,
+            "label": src.display_label,
             "available": ok,
             "accounts": accounts,
             "remove_effect": src.remove_effect,
@@ -723,7 +723,7 @@ def api_tumblr_accounts():
 
 
 @app.route("/api/mute", methods=["POST"])
-def api_mute():
+def api_mute(default_source=None):
     """
     投稿主をミュートする／解除する。
 
@@ -738,13 +738,27 @@ def api_mute():
     if not username:
         return jsonify({"ok": False, "error": "usernameが必要です"}), 400
 
-    # 出自は接頭辞から。付いていなければ ?source= / フォームの source。
-    src = sources.for_id(username)
+    # 出自の決め方。**フォームの source を最優先**にする。
+    #
+    # 以前は「接頭辞から引く → 駄目なら source」の順だった。X が
+    # ミュートに対応していなかった頃は、接頭辞の無い名前が X と判定されても
+    # 能力が無いので IG に落ちて、結果的に動いていた。X が対応した途端に
+    # 接頭辞の無い名前が全部 X 行きになり、IGのミュートが効かなくなる。
+    # 名前の形で出自を当てるのは、出自が増えると壊れる。
+    name = (request.form.get("source") or default_source or "").strip().lower()
+    if name:
+        src = sources.by_name(name)
+        if src is None:
+            # 綴り違いを黙って X 行きにすると、別の出自を伏せたつもりで
+            # 関係ない相手を伏せてしまう。知らない名前は断る。
+            return jsonify({"ok": False,
+                            "error": f"知らない出自です: {name}"}), 400
+    else:
+        # source が無いときだけ接頭辞で判断する（ig: など）
+        src = sources.for_id(username)
     if src is None or not src.supports_mute:
-        src = sources.by_name((request.form.get("source") or "").strip()
-                              or "ig")
-    if src is None or not src.supports_mute:
-        return jsonify({"ok": False, "error": "この出自にミュートはありません"}), 400
+        return jsonify({"ok": False,
+                        "error": "この出自にミュートはありません"}), 400
 
     username = src.normalize_owner(username)
     if not username:
@@ -762,6 +776,13 @@ def api_mute():
         # 明示されていなければ今の状態を反転する
         target = not src.is_muted(db_ro(), username)
 
+    if target:
+        # 断る理由があるなら、それをそのまま画面に出す。
+        # 「変更できませんでした」だけだと直し方が分からない。
+        why = src.mute_refusal(db_ro(), username)
+        if why:
+            return jsonify({"ok": False, "error": why}), 400
+
     if not src.set_mute(username, target, request.form.get("reason") or None):
         return jsonify({"ok": False, "error": "ミュートを変更できませんでした"}), 500
     return jsonify({"ok": True, "muted": target, "username": username,
@@ -770,8 +791,14 @@ def api_mute():
 
 @app.route("/api/ig/mute", methods=["POST"])
 def api_ig_mute():
-    """旧エンドポイント。画面側は /api/mute を使う。古いタブ対策で残す。"""
-    return api_mute()
+    """
+    旧エンドポイント。画面側は /api/mute を使う。古いタブ対策で残す。
+
+    **出自を ig に固定する。** このURLは IG 専用だったので source を
+    送ってこない。名前から当てる作りに任せると、接頭辞の無い名前が
+    X 行きになって黙って別の出自を伏せてしまう。
+    """
+    return api_mute(default_source="ig")
 
 
 @app.route("/mutes")
@@ -779,23 +806,34 @@ def mutes():
     """
     ミュート中のアカウント一覧。解除もここから。
 
-    ミュートを持つ出自ぶんをまとめて出す。いまは IG だけだが、
-    出自が増えても `supports_mute` を名乗れば並ぶ。
+    ミュートを持つ出自ぶんをタブで並べる。出自が増えても
+    `supports_mute` を名乗れば勝手に並ぶ。
+
+    出自ごとにミュートの意味が違うので、効果の文面と手入力欄の有無は
+    能力（`mute_accepts_any`・`remove_effect`）から決める。
+      X  … 監視していない相手のRTを伏せるだけ。取得は止まらない
+      IG … 取得も表示も止まる。対象は監視対象の中だけ
     """
     conn = db_ro()
-    accounts, available = [], False
+    groups = []
     for src in sources.all_sources():
         if not src.supports_mute:
             continue
-        if not src.available(conn):
-            continue
-        available = True
-        for a in src.muted_accounts(conn):
-            a = dict(a)
-            a["source"] = src.name
-            accounts.append(a)
-    return render_template("mutes.html", accounts=accounts,
-                           ig_available=available)
+        ok = src.available(conn)
+        rows = []
+        if ok:
+            for a in src.muted_accounts(conn):
+                a = dict(a)
+                a["source"] = src.name
+                rows.append(a)
+        groups.append({
+            "name": src.name,
+            "label": src.display_label,
+            "available": ok,
+            "accounts": rows,
+            "accepts_any": src.mute_accepts_any,
+        })
+    return render_template("mutes.html", groups=groups)
 
 
 @app.route("/ig-mutes")
