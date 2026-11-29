@@ -105,7 +105,12 @@ async function cacheCleanup(days, btn) {
         const d = await res.json();
         if (d.ok) {
             msg.style.color = 'var(--text-dim)';
-            msg.textContent = `✓ ${d.deleted}枚削除 / ${d.freed} 解放（保持 ${d.kept}枚）`;
+            // 実体を共有しているぶんは消しても解放量が0なので残す。
+            // 黙って残すと「消えていない」と見えるので件数を出す。
+            const shared = d.kept_shared
+              ? `、うち実体共有で ${d.kept_shared}枚` : '';
+            msg.textContent = `✓ ${d.deleted}枚削除 / ${d.freed} 解放`
+              + `（保持 ${d.kept}枚${shared}）`;
             setTimeout(() => location.reload(), 1200);
         } else {
             msg.style.color = '#e0245e';

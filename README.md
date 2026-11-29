@@ -171,7 +171,7 @@ docker compose exec worker sh -c 'ls /proc/[0-9]*/cmdline | while read f; do tr 
 ### まとめて走らせる（v57）
 
 ```bash
-python dev/run_all.py              # 全部（26スイート・30秒ほど）
+python dev/run_all.py              # 全部（29スイート・30秒ほど）
 python dev/run_all.py route ig     # 名前に含まれるものだけ
 python dev/run_all.py --list       # 一覧
 python dev/run_all.py -v           # 落ちたスイートの出力も出す
@@ -366,6 +366,58 @@ docker compose build worker --no-cache
 docker compose up -d worker
 docker exec -it x-ray-worker python scraper.py add-cookies
 ```
+
+## 画像メンテナンス用スクリプト（v59 で検査を入れた）
+
+```bash
+docker exec -it x-ray-worker python diagnose_images.py          # 読むだけ
+docker exec -it x-ray-worker python repair_images.py --dry-run  # 確認
+docker exec -it x-ray-worker python repair_images.py            # 実行
+docker exec -it x-ray-worker python dedupe_images.py --dry-run
+docker exec -it x-ray-worker python dedupe_images.py
+```
+
+**この3本はDBを書き換え、ファイルを消し、ハードリンクに置き換えるのに、
+検査が1つも無かった**（カバレッジ 0%）。リポジトリで一番危ないコードが
+一番検査されていない状態だった。`dev/image_tools_check.py` を入れて
+84〜89% まで上げた。その過程で2つ出てきた。
+
+### dedupe → キャッシュ削除 の順で動かすとローカル保存を失っていた
+
+**mtime は inode の属性**なので、キャッシュ側のファイルを永続側へ
+ハードリンクすると、キャッシュ側の見かけの日付が永続側のもの（＝古い）に
+なる。実測した連鎖:
+
+1. bob のキャッシュ画像は0日前
+2. `dedupe_images.py` が alice の永続画像（400日前）へリンク
+   → bob 側の mtime が **400日前**になる
+3. 保持30日の `cleanup_cache()` が削除。**解放量は0バイト**
+   （他の名前が inode を掴んでいるので実データは減らない）
+4. `sync_db_paths()` は**ファイル名が違う**ので実体を見つけられず、
+   bob のパスが `None` になる
+
+結果、**ディスクを1バイトも節約せずにローカル保存を捨てる。** 実体は
+`/images/alice_1_1.jpg` として残っているのに、bob の投稿はどのローカル
+ファイルも指さなくなる。元が消えても残すためのアーカイブなので実害。
+
+直し方は「実体を共有している（`st_nlink > 1`）ファイルは消さない」。
+消しても得が無く、DBのパスだけが切れるので。残した件数は
+`kept_shared` として CLI と `/storage` に出す（黙って残すと
+「消えていない」と見える）。
+
+mtime が古くなること自体は直せない。inode の属性なので、2つの名前で
+別々の日付を持つことができない。
+
+### repair が手動削除済みの画像を取り直していた
+
+墓標（`deleted_media`）は「その画像は二度と表示も取得もしない」という
+約束で、`scraper.py` の通常経路は見ている。`repair_images.py` だけ
+見ていなかった。
+
+手動削除するとその枠のパスは `None` になり、repair は `None` を飛ばすので
+**自分の投稿では発火しない**。効くのは「別の投稿が同じ画像URLを参照して
+いて、そちらのファイルが失われた」場合。表示は `format_tweet` が墓標で
+伏せるので画面には出ないが、消したはずの画像を取り直してディスクに置く。
 
 ## 画像削除
 

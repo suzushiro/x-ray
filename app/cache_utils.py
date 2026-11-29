@@ -251,6 +251,7 @@ def cleanup_cache(days: int | None = None, dry_run: bool = False) -> dict:
     deleted = 0
     freed = 0
     kept = 0
+    kept_shared = 0      # 実体を共有していて消す意味が無かったもの
 
     if os.path.isdir(CACHE_DIR):
         for fn in os.listdir(CACHE_DIR):
@@ -267,8 +268,31 @@ def cleanup_cache(days: int | None = None, dry_run: bool = False) -> dict:
             if cutoff is not None and st.st_mtime >= cutoff:
                 kept += 1
                 continue
-            # ハードリンク共有中(nlink>1)のファイルは、消しても実データは解放されない
-            real_freed = st.st_size if st.st_nlink <= 1 else 0
+
+            # ハードリンクで実体を共有しているファイルは消さない。
+            #
+            # 消しても実データは1バイトも解放されない（他の名前が inode を
+            # 掴んでいる）のに、DBが指しているパスだけが消える。
+            # しかも mtime は inode の属性なので、dedupe_images.py が
+            # 永続側へリンクした瞬間にキャッシュ側の見かけの日付が
+            # 永続側のもの（＝古い）になり、ここで即座に削除対象になる。
+            #
+            # 実測した連鎖:
+            #   1. bob のキャッシュ画像は0日前
+            #   2. dedupe で alice の永続画像（400日前）へリンク → mtime が400日前に
+            #   3. 保持30日の cleanup が削除（解放 0 バイト）
+            #   4. sync_db_paths は **ファイル名が違う**ので実体を見つけられず
+            #      bob のパスが None になる
+            #   → 実体はディスクに残っているのに、bob の投稿はローカル保存を失う
+            #
+            # 元が消えても残すためのアーカイブなので、これは実害。
+            # 得が無い削除はしない。
+            if st.st_nlink > 1:
+                kept_shared += 1
+                kept += 1
+                continue
+
+            real_freed = st.st_size
             if dry_run:
                 deleted += 1
                 freed += real_freed
@@ -288,6 +312,7 @@ def cleanup_cache(days: int | None = None, dry_run: bool = False) -> dict:
         "deleted": deleted,
         "freed": freed,
         "kept": kept,
+        "kept_shared": kept_shared,
         "synced": synced,
         "days": days,
         "dry_run": dry_run,
@@ -326,10 +351,16 @@ if __name__ == "__main__":
         d = int(sys.argv[1])
     res = cleanup_cache(days=d)
     mb = res["freed"] / 1024 / 1024
+    shared = res.get("kept_shared", 0)
+    extra = (f", 実体共有で保持 {shared}件" if shared else "")
     print(
         f"[+] キャッシュ削除: {res['deleted']}件 / {mb:.1f}MB 解放 "
-        f"(保持 {res['kept']}件, DB同期 {res['synced']}行, 閾値 {res['days']}日)"
+        f"(保持 {res['kept']}件{extra}, DB同期 {res['synced']}行, "
+        f"閾値 {res['days']}日)"
     )
+    if shared:
+        print("    実体を共有しているファイルは消しても解放量が0なので残した"
+              "（消すとDBのパスだけが切れる）。")
 
 
 # ---------------------------------------------------------------- 手動削除
