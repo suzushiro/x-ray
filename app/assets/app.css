@@ -160,7 +160,7 @@
     /* ===== ヘッダー ===== */
     header {
         @apply sticky top-0 z-10 flex items-center gap-3 border-b px-6 py-3.5;
-        background: color-mix(in srgb, var(--c-bg) 88%, transparent);
+        background: color-mix(in srgb, var(--c-bg) 96%, transparent);
         backdrop-filter: blur(8px);
         border-color: var(--c-line);
     }
@@ -209,10 +209,9 @@
     /* ===== カテゴリタブ ===== */
     .tabs {
         @apply sticky z-[9] flex gap-1.5 overflow-x-auto border-b px-6 py-2.5;
-        /* 本文の列と左端を合わせる。幅は main と同じ */
         top: 0;
-        margin-inline: auto;
-        max-width: 768px;
+        /* **全幅にする。** 中央寄せの箱にすると、下の画像が帯の左右から
+           はみ出して見え、sticky で重なったときに切れて見える。 */
         background: var(--c-bg);
         border-color: var(--c-line);
         scrollbar-width: none;
@@ -235,7 +234,9 @@
     .tab .badge { @apply text-[11px] tabular-nums opacity-65; }
 
     /* ===== 本文の列 ===== */
-    main { @apply mx-auto max-w-[768px] px-6 pb-16; }
+    /* タイムラインとギャラリーは画面幅いっぱいに使う。
+   読み幅で止めると、横に広い画面で左右が大きく余る。 */
+    main { @apply px-6 pb-16; }
 
     /* ===== 投稿カード =====
        A案: 1件ずつ独立したカード。下線で区切る旧版より、
@@ -300,12 +301,18 @@
 
     .tweet-content {
         @apply mb-2 text-[15px] leading-relaxed break-words whitespace-pre-wrap;
+        /* カードは全幅でも、文章は読める長さで折り返す。
+           1行が150文字を超えると目が戻る場所を見失う。 */
+        max-width: 78ch;
     }
 
     /* 画像 */
     .tweet-media {
         @apply mb-2 overflow-hidden rounded-xl border;
         border-color: var(--c-line);
+        /* カードは全幅でも、写真はここで止める。
+           1枚が画面いっぱいになると一覧として見渡せなくなる。 */
+        max-width: 720px;
     }
     .tweet-media img { @apply block w-full cursor-zoom-in; transition: opacity .1s; }
     .tweet-media img:hover { @apply opacity-90; }
@@ -314,7 +321,10 @@
         max-height: 460px;
         background: var(--c-surface-2);
     }
-    .tweet-media.multi { @apply grid grid-cols-2 gap-0.5; }
+    /* カードが広がっても1枚が間延びしないよう、幅で枚数を決める */
+    .tweet-media.multi {
+        @apply grid grid-cols-2 gap-0.5;
+    }
     .tweet-media.multi img { @apply h-48 object-cover; }
 
     .media-deleted {
@@ -439,9 +449,8 @@
     .gallery-grid .infinite-sentinel { grid-column: 1 / -1; }
     .infinite-status { @apply min-h-5 p-5 text-center text-[13px]; color: var(--c-dim); }
     .gallery-grid {
-        @apply mx-auto grid gap-1.5 p-1.5;
-        grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-        max-width: 1100px;
+        @apply grid gap-1.5 px-6 pb-6 pt-1.5;
+        grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
     }
     .gallery-item {
         @apply relative aspect-square cursor-zoom-in overflow-hidden rounded-[10px];
@@ -457,7 +466,7 @@
     .gallery-item:hover .gi-overlay { @apply opacity-100; }
 
     /* ===== ページ送り（無限スクロールが効かない環境向けに残す） ===== */
-    .pagination { @apply mx-auto flex max-w-[768px] justify-center gap-2.5 p-5; }
+    .pagination { @apply flex justify-center gap-2.5 p-5; }
     .pagination a, .pagination span {
         @apply rounded-lg border px-4 py-2 text-[13px] no-underline;
         border-color: var(--c-line);
@@ -468,7 +477,7 @@
     .pagination .disabled { @apply pointer-events-none opacity-40; }
 
     /* ===== 検索 ===== */
-    .search-box { @apply mx-auto my-4 flex max-w-[768px] gap-2 px-6; }
+    .search-box { @apply my-4 flex gap-2 px-6; }
     .search-box input {
         @apply min-h-11 flex-1 rounded-[10px] border px-3.5 text-sm;
         border-color: var(--c-line);
@@ -495,7 +504,7 @@
 
     /* ===== 投稿主のページ ===== */
     .profile-head {
-        @apply mx-auto max-w-[768px] border-b px-6 py-5;
+        @apply border-b px-6 py-5;
         border-color: var(--c-line);
     }
     .profile-top { @apply mb-3 flex items-center gap-3.5; }
