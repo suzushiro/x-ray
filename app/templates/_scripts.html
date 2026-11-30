@@ -184,8 +184,11 @@ function adjustStickyTops() {
     const tabs = document.querySelector('.tabs');
     if (!header) return;
     const hH = header.offsetHeight;
-    if (nav) nav.style.top = hH + 'px';
-    if (tabs) tabs.style.top = (hH + (nav ? nav.offsetHeight : 0)) + 'px';
+    // 広い画面ではナビは左の固定サイドバー。ヘッダーの下に積まないので、
+    // top を足すと画面外に押し出される（v63で一度やった）。
+    const stacked = window.matchMedia('(max-width: 860px)').matches;
+    if (nav) nav.style.top = stacked ? hH + 'px' : '';
+    if (tabs) tabs.style.top = (hH + (stacked && nav ? nav.offsetHeight : 0)) + 'px';
 }
 adjustStickyTops();
 window.addEventListener('resize', adjustStickyTops);

@@ -36,6 +36,9 @@ data/accounts_fallback.json
 # ブラウザプロファイル（ログインセッションの実体）
 tools/profiles/
 
+# 見た目のビルドにだけ使う。生成物 app/static/app.css はコミットする
+node_modules/
+
 # Python
 __pycache__/
 *.py[cod]

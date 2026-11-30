@@ -3,100 +3,142 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>状態確認 - X-RAY</title>
+<title>状態 - X-Ray</title>
+<script>
+// ページ描画前にテーマを即適用（チカチカ防止）
+(function() {
+    const t = localStorage.getItem('xray-theme') || 'light';
+    document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
+{% include '_style.html' %}
 <style>
-    body {
-        font-family: -apple-system, "Hiragino Sans", sans-serif;
-        background: #0f1419;
-        color: #e7e9ea;
-        margin: 0;
-        padding: 16px;
-    }
-    a { color: #1d9bf0; }
-    h2 { font-size: 16px; border-bottom: 1px solid #2a3038; padding-bottom: 8px; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 30px; }
-    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #2a3038; }
-    th { color: #8b98a5; font-weight: normal; }
-    .ok, .run_ok, .login_ok, .ok_degraded, .backfill_done { color: #00ba7c; }
-    .error, .run_error, .login_error, .egress_error { color: #f4212e; }
-    .warn, .egress_warn { color: #ffd400; }
-    .muted { color: #8b98a5; }
-    .note { color: #8b98a5; font-size: 12px; margin: -22px 0 24px; }
+/* 表はこのページだけのもの。色は共通のトークンから取る。
+   v63まではこのページだけ色が固定で、ライトにしても黒いままだった。 */
+.st-table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.st-table th, .st-table td {
+    text-align: left; padding: 7px 10px;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+}
+.st-table td:last-child, .st-table th:last-child { white-space: normal; }
+.st-table th { color: var(--text-dim); font-weight: 600; font-size: 11px;
+               letter-spacing: .04em; }
+.st-table tr:last-child td { border-bottom: none; }
+.st-scroll { overflow-x: auto; }
+.ok, .run_ok, .login_ok, .ok_degraded, .backfill_done { color: var(--c-ok); }
+.error, .run_error, .login_error, .egress_error { color: var(--c-danger); }
+.warn, .egress_warn { color: var(--c-warn); }
+.muted { color: var(--text-dim); }
+.st-empty { padding: 14px 10px; color: var(--text-dim); font-size: 13px; }
 </style>
 </head>
 <body>
 
-<p><a href="/">← 一覧に戻る</a></p>
+<header>
+    <div class="header-left">
+        <h1>⚙ 状態</h1>
+        <div class="meta">取得が動いているか、どこで転んだかを見る画面</div>
+    </div>
+    <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
+</header>
 
-<h2>アカウント別 最終取得</h2>
-<table>
-    <tr><th>screen_name</th><th>表示名</th><th>最終取得</th></tr>
-    {% for a in accounts %}
-    <tr>
-        <td>@{{ a.screen_name }}</td>
-        <td>{{ a.display_name }}</td>
-        <td>{{ a.last_scraped_at or '未取得' }}</td>
-    </tr>
-    {% endfor %}
-</table>
+{% set active_page = 'status' %}
+{% include '_nav.html' %}
 
-{# 巡回そのものと出口IPの記録。アカウント単位のログとは別表にする。
-   混ぜると「__run__ というアカウントが失敗している」ように見える。 #}
-{% if runs %}
-<h2>巡回・出口の記録</h2>
-<table>
-    <tr><th>時刻</th><th>種別</th><th>結果</th><th>メッセージ</th></tr>
-    {% for r in runs %}
-    <tr>
-        <td>{{ (r.run_at or '')[:19].replace('T', ' ') }}</td>
-        <td>{% if r.kind == 'egress' %}🌐 出口IP
-            {%- elif r.kind == 'run' %}🔁 巡回まるごと
-            {%- else %}{{ r.kind }}{% endif %}</td>
-        <td class="{{ r.status }}">{{ r.status }}</td>
-        <td>{{ r.message }}</td>
-    </tr>
-    {% endfor %}
-</table>
-{% endif %}
+<div class="storage-wrap">
 
-<h2>アカウント別 実行ログ</h2>
-<table>
-    <tr><th>実行時刻</th><th>対象</th><th>結果</th><th>新規件数</th><th>メッセージ</th></tr>
-    {% for l in logs %}
-    <tr>
-        <td>{{ l.run_at[:19].replace('T', ' ') }}</td>
-        <td>@{{ l.screen_name }}</td>
-        <td class="{{ l.status }}">{{ l.status }}</td>
-        <td>{{ l.new_tweets }}</td>
-        <td>{{ l.message }}</td>
-    </tr>
-    {% endfor %}
-</table>
+    <section class="storage-card">
+        <h2 style="font-size:15px;margin-bottom:10px">アカウント別 最終取得</h2>
+        <div class="st-scroll">
+            <table class="st-table">
+                <tr><th>screen_name</th><th>表示名</th><th>最終取得</th></tr>
+                {% for a in accounts %}
+                <tr>
+                    <td>@{{ a.screen_name }}</td>
+                    <td>{{ a.display_name }}</td>
+                    <td>{{ a.last_scraped_at or '未取得' }}</td>
+                </tr>
+                {% endfor %}
+            </table>
+        </div>
+        {% if not accounts %}<div class="st-empty">監視対象がありません。</div>{% endif %}
+    </section>
 
-{# 過去投稿のさかのぼり取得。ig-ray では `backfill list` を叩かないと
-   見えず、止まっていても気づけなかった。IGが繋がっていない時は節ごと出さない。 #}
-{% if ig_backfill %}
-<h2>IG 過去投稿のさかのぼり</h2>
-<table>
-    <tr><th>状態</th><th>アカウント</th><th>確認</th><th>新規</th>
-        <th>メディア</th><th>頁</th><th>最古</th><th>最終更新</th><th>メッセージ</th></tr>
-    {% for j in ig_backfill %}
-    <tr>
-        <td class="{{ j.status }}">{{ j.status }}</td>
-        <td>@{{ j.username }}</td>
-        <td>{{ j.posts_seen }}</td>
-        <td>{{ j.posts_saved }}</td>
-        <td>{{ j.media_saved }}</td>
-        <td>{{ j.pages }}</td>
-        <td>{{ (j.oldest_date or '')[:10] or '—' }}</td>
-        <td>{{ (j.updated_at or '')[:16].replace('T', ' ') or '—' }}</td>
-        <td class="muted">{{ j.message or '' }}</td>
-    </tr>
-    {% endfor %}
-</table>
-<p class="note">さかのぼりの操作は
-<code>docker compose run --rm ig-backfill …</code>（add / pause / resume / reset）。</p>
-{% endif %}
+    {# 巡回そのものと出口IPの記録。アカウント単位のログとは別表にする。
+       混ぜると「__run__ というアカウントが失敗している」ように見える。 #}
+    {% if runs %}
+    <section class="storage-card">
+        <h2 style="font-size:15px;margin-bottom:10px">巡回・出口の記録</h2>
+        <div class="st-scroll">
+            <table class="st-table">
+                <tr><th>時刻</th><th>種別</th><th>結果</th><th>メッセージ</th></tr>
+                {% for r in runs %}
+                <tr>
+                    <td>{{ (r.run_at or '')[:19].replace('T', ' ') }}</td>
+                    <td>{% if r.kind == 'egress' %}🌐 出口IP
+                        {%- elif r.kind == 'run' %}🔁 巡回まるごと
+                        {%- else %}{{ r.kind }}{% endif %}</td>
+                    <td class="{{ r.status }}">{{ r.status }}</td>
+                    <td>{{ r.message }}</td>
+                </tr>
+                {% endfor %}
+            </table>
+        </div>
+    </section>
+    {% endif %}
 
+    <section class="storage-card">
+        <h2 style="font-size:15px;margin-bottom:10px">アカウント別 実行ログ</h2>
+        <div class="st-scroll">
+            <table class="st-table">
+                <tr><th>実行時刻</th><th>対象</th><th>結果</th><th>新規件数</th>
+                    <th>メッセージ</th></tr>
+                {% for l in logs %}
+                <tr>
+                    <td>{{ l.run_at[:19].replace('T', ' ') }}</td>
+                    <td>@{{ l.screen_name }}</td>
+                    <td class="{{ l.status }}">{{ l.status }}</td>
+                    <td>{{ l.new_tweets }}</td>
+                    <td>{{ l.message }}</td>
+                </tr>
+                {% endfor %}
+            </table>
+        </div>
+        {% if not logs %}<div class="st-empty">まだ記録がありません。</div>{% endif %}
+    </section>
+
+    {# 過去投稿のさかのぼり取得。ig-ray では `backfill list` を叩かないと
+       見えず、止まっていても気づけなかった。IGが繋がっていない時は節ごと出さない。 #}
+    {% if ig_backfill %}
+    <section class="storage-card">
+        <h2 style="font-size:15px;margin-bottom:10px">IG 過去投稿のさかのぼり</h2>
+        <div class="st-scroll">
+            <table class="st-table">
+                <tr><th>状態</th><th>アカウント</th><th>確認</th><th>新規</th>
+                    <th>メディア</th><th>頁</th><th>最古</th><th>最終更新</th>
+                    <th>メッセージ</th></tr>
+                {% for j in ig_backfill %}
+                <tr>
+                    <td class="{{ j.status }}">{{ j.status }}</td>
+                    <td>@{{ j.username }}</td>
+                    <td>{{ j.posts_seen }}</td>
+                    <td>{{ j.posts_saved }}</td>
+                    <td>{{ j.media_saved }}</td>
+                    <td>{{ j.pages }}</td>
+                    <td>{{ (j.oldest_date or '')[:10] or '—' }}</td>
+                    <td>{{ (j.updated_at or '')[:16].replace('T', ' ') or '—' }}</td>
+                    <td class="muted">{{ j.message or '' }}</td>
+                </tr>
+                {% endfor %}
+            </table>
+        </div>
+        <p class="st-note">さかのぼりの操作は
+        <code>docker compose run --rm ig-backfill …</code>（add / pause / resume / reset）。</p>
+    </section>
+    {% endif %}
+</div>
+
+{% include '_scripts.html' %}
 </body>
 </html>

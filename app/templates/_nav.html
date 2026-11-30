@@ -1,4 +1,4 @@
-<nav class="xnav" style="top: {{ nav_top | default(0) }}px;">
+<nav class="xnav" aria-label="メインナビ">
     <a href="/" class="{% if active_page == 'home' %}active{% endif %}">🏠 ホーム</a>
     {# 出自の切り替え。IGの取得が止まっていると、時系列で混ぜるだけでは
        新しいXの投稿に押し流されてIGが何百ページも奥に行ってしまう。

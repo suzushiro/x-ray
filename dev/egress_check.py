@@ -214,8 +214,11 @@ check("擬似名の除外条件が一箇所にまとまっている", "NOT_PSEUD
 idx = (APP / "templates" / "index.html").read_text()
 check("index.html が専用バナーを出す", "egress_alert" in idx)
 check("中止と警告を描き分ける", "health-error" in idx)
-st = (APP / "templates" / "_style.html").read_text()
-check("health-error のCSSがある", ".health-error" in st)
+# v63から見た目は app/static/app.css（Tailwindの生成物）にある。
+# 原稿(app/assets/app.css)ではなく**配るほう**を見る。原稿だけ直して
+# ビルドし忘れると、画面は古いままになるため。
+css = (APP / "static" / "app.css").read_text()
+check("health-error のCSSがある", ".health-error" in css)
 
 print("\n== 実際に画面に出るか（レンダリング）==")
 # 文字列grepだけでは足りない。マクロの with context 漏れを一度それで見逃したので、

@@ -1,0 +1,161 @@
+"""
+見た目（Tailwind CSS）の検査。v63 で手書きCSSから移行したときに作った。
+
+この移行で一番こわいのは **静かな劣化** の2つ:
+
+  1. 原稿 `app/assets/app.css` を直してビルドし忘れる。
+     配るのは生成物 `app/static/app.css` なので、画面は古いまま。
+     エラーも警告も出ない。
+
+  2. テンプレートが使っているクラスの定義が、移行のときに落ちる。
+     そのクラスが効かないだけで、ページは200で返る。
+     （実際、旧スタイルは528行あり、155クラスが使われていた）
+
+どちらも「落ちない壊れ方」なので、機械で見る。
+"""
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+APP = HERE / ".." / "app"
+SRC = APP / "assets" / "app.css"
+OUT = APP / "static" / "app.css"
+TPL = APP / "templates"
+
+fails = []
+
+
+def check(label, cond, detail=""):
+    print(f"{'OK ' if cond else 'NG '} {label}{('  ' + detail) if detail else ''}")
+    if not cond:
+        fails.append(label)
+
+
+print("== ファイルの在りか ==")
+check("原稿がある", SRC.exists(), str(SRC))
+check("生成物がある", OUT.exists(), str(OUT))
+if fails:
+    print(f"\n=== 失敗 {len(fails)}件: {fails} ===")
+    sys.exit(1)
+
+src = SRC.read_text()
+out = OUT.read_text()
+
+check("読み込みは生成物を指す",
+      "static" in (TPL / "_style.html").read_text()
+      and "app.css" in (TPL / "_style.html").read_text())
+check("原稿はそのまま配られていない（ビルド前のCSSが混ざっていない）",
+      "@tailwind" not in out and "@apply" not in out)
+
+# ---------------------------------------------------------------------
+print("\n== ビルドし忘れていないか ==")
+# 原稿で定義しているクラスが、生成物にも出ているか。
+# 原稿に足してビルドしないと、ここで落ちる。
+defined = set()
+for m in re.finditer(r"^\s{4}(\.[\w.\-, :\[\]()>~+#\"=]+)\s*\{", src, re.M):
+    for sel in m.group(1).split(","):
+        sel = sel.strip()
+        mm = re.match(r"\.([a-zA-Z][\w-]*)", sel)
+        if mm:
+            defined.add(mm.group(1))
+missing = sorted(c for c in defined if f".{c}" not in out)
+check(f"原稿のクラス {len(defined)}個がすべて生成物にある",
+      not missing, f"欠け: {missing[:8]}")
+
+# ---------------------------------------------------------------------
+print("\n== テンプレートのクラスに定義があるか ==")
+# ページ内の <style> も定義元として数える（管理画面などが持っている）
+page_styles = ""
+used = {}
+for f in sorted(TPL.glob("*.html")):
+    s = f.read_text()
+    page_styles += "\n".join(re.findall(r"<style>(.*?)</style>", s, re.S))
+    for m in re.findall(r'class="([^"]*)"', s):
+        # Jinjaの分岐（{% if %}）を落としてからクラス名だけ拾う
+        for c in re.sub(r"\{[%{].*?[%}]\}", " ", m).split():
+            used.setdefault(c, set()).add(f.name)
+
+# JSが付け外しする状態クラス。マークアップには出ないことがある
+STATE = {"active", "on", "open", "marked", "done", "selected", "checked",
+         "disabled", "ok", "err", "fill", "single", "multi", "inline",
+         "is-rt", "self-reply", "warn", "danger", "muted", "no-transition"}
+known = set(re.findall(r"\.([a-zA-Z][\w-]*)", src + page_styles + out))
+orphan = sorted(c for c in used if c not in known and c not in STATE)
+check(f"使っている {len(used)}クラスに定義がある",
+      not orphan, f"定義なし: {orphan[:10]}")
+
+# ---------------------------------------------------------------------
+print("\n== ダークモード ==")
+check("ライトの色がある", ":root" in src and "--c-bg:" in src)
+check("ダークの色がある", '[data-theme="dark"]' in src)
+
+light = re.search(r":root\s*\{(.*?)\}", src, re.S).group(1)
+dark = re.search(r'\[data-theme="dark"\]\s*\{(.*?)\}', src, re.S).group(1)
+lt = set(re.findall(r"(--c-[\w-]+):", light))
+dk = set(re.findall(r"(--c-[\w-]+):", dark))
+check(f"色の変数 {len(lt)}個がダークにも揃っている",
+      lt == dk, f"ダークに無い: {sorted(lt - dk)} / 余り: {sorted(dk - lt)}")
+
+# 全ページがテーマの先読みを持っているか。
+# 無いページは常にライトで出る（v63で mutes.html が実際そうなった）。
+for f in sorted(TPL.glob("*.html")):
+    if f.name.startswith("_"):
+        continue
+    s = f.read_text()
+    if "theme-btn" not in s and "xray-theme" not in s:
+        continue          # テーマを扱わない画面（あれば）
+    check(f"{f.name} が描画前にテーマを当てる",
+          "xray-theme" in s and "data-theme" in s)
+
+# ---------------------------------------------------------------------
+print("\n== 文字と背景のコントラスト ==")
+
+
+def lum(hexstr):
+    h = hexstr.lstrip("#")
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    rgb = [int(h[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    rgb = [c / 12.92 if c <= .03928 else ((c + .055) / 1.055) ** 2.4 for c in rgb]
+    return .2126 * rgb[0] + .7152 * rgb[1] + .0722 * rgb[2]
+
+
+def ratio(a, b):
+    la, lb = lum(a), lum(b)
+    return (max(la, lb) + .05) / (min(la, lb) + .05)
+
+
+def tokens(block):
+    return dict(re.findall(r"(--c-[\w-]+):\s*(#[0-9a-fA-F]{3,8})", block))
+
+
+for name, block in (("ライト", light), ("ダーク", dark)):
+    t = tokens(block)
+    for fg, bg, limit, what in (
+            ("--c-ink", "--c-bg", 4.5, "本文"),
+            ("--c-ink", "--c-surface", 4.5, "カードの本文"),
+            ("--c-dim", "--c-surface", 4.5, "控えめな文字"),
+            ("--c-accent-ink", "--c-accent-soft", 4.5, "強調タブの文字"),
+            ("--c-on-accent", "--c-accent", 4.5, "ボタンの文字"),
+            ("--c-ok", "--c-surface", 3.0, "成功の色"),
+            ("--c-warn", "--c-surface", 3.0, "注意の色"),
+            ("--c-danger", "--c-surface", 3.0, "失敗の色")):
+        if fg in t and bg in t:
+            r = ratio(t[fg], t[bg])
+            check(f"{name}: {what} {limit}:1 以上", r >= limit, f"{r:.1f}:1")
+
+# ---------------------------------------------------------------------
+print("\n== 作り直し方が書いてあるか ==")
+readme = (HERE / ".." / "README.md").read_text()
+check("READMEにビルド手順がある", "npm run css" in readme)
+check("package.json に css がある",
+      '"css"' in (HERE / ".." / "package.json").read_text())
+check("node_modules を無視している",
+      "node_modules" in (HERE / ".." / ".gitignore").read_text())
+
+print()
+if fails:
+    print(f"=== 失敗 {len(fails)}件: {fails} ===")
+    sys.exit(1)
+print("=== 全て通過 ===")
