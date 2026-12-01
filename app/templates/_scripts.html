@@ -68,18 +68,7 @@
 
 <script>
 // テーマ
-function toggleTheme() {
-    const cur = document.documentElement.getAttribute('data-theme');
-    const next = cur === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    localStorage.setItem('xray-theme', next);
-    updateThemeBtn(next);
-}
-function updateThemeBtn(theme) {
-    const btn = document.getElementById('theme-btn');
-    if (btn) btn.textContent = theme === 'dark' ? '☀️ ライト' : '🌙 ダーク';
-}
-updateThemeBtn(document.documentElement.getAttribute('data-theme'));
+// テーマの切り替えは _theme.html（<head>で読む）にある
 
 // ライトボックス
 let lbImgs = [], lbIdx = 0, lbHandle = '', lbDt = '', lbNames = [];

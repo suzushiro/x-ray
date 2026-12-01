@@ -42,7 +42,7 @@ except ValueError:
 # 画面に出すバージョン。zipの採番と揃える（リリースのたびにここを上げる）。
 # APP_VERSION 環境変数で上書きできるので、手元で検証中の版に印を付けたいときは
 # compose の environment に書けばよい。
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "65"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "66"
 
 # 外部公開はしない。
 # Tumblr投稿をAPI方式に固定した時点（v35）で、一時公開URLを使う
@@ -480,6 +480,9 @@ def manage():
             "label": src.display_label,
             "available": ok,
             "accounts": accounts,
+            # 巡回をやめたが投稿は残っている相手。戻せるように並べる
+            "archived": src.archived_accounts(ro) if ok else [],
+            "supports_archive": src.supports_archive,
             "remove_effect": src.remove_effect,
             "supports_backfill": src.supports_backfill,
             "wants_display_name": src.name == "x",
@@ -570,6 +573,35 @@ def api_account_delete():
     if not ok:
         return jsonify({"ok": False, "error": msg}), 400
     return jsonify({"ok": True, "effect": src.remove_effect})
+
+
+@app.route("/api/account/restore", methods=["POST"])
+def api_account_restore():
+    """巡回を再開する。カテゴリは覚えたままなので付け直しは要らない。"""
+    src, err, code = _account_source()
+    if err:
+        return err, code
+    ok, msg = src.restore_account(request.form.get("screen_name") or "")
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True})
+
+
+@app.route("/api/account/purge", methods=["POST"])
+def api_account_purge():
+    """
+    保存済みの投稿ごと完全に消す。**戻せない。**
+
+    「巡回をやめる」とは別の操作にしてある。同じボタンの確認ダイアログ
+    一枚で分けると、押し間違いが取り返しのつかない消去になる。
+    """
+    src, err, code = _account_source()
+    if err:
+        return err, code
+    ok, msg = src.purge_account(request.form.get("screen_name") or "")
+    if not ok:
+        return jsonify({"ok": False, "error": msg}), 400
+    return jsonify({"ok": True})
 
 
 @app.route("/api/backfill/add", methods=["POST"])

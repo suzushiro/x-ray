@@ -314,6 +314,10 @@ class Source:
 
     supports_account_add = False
 
+    # 監視をやめた相手を「アーカイブ」として残せるか。
+    # 残せる出自では、やめても投稿・画像はそのまま見られる。
+    supports_archive = False
+
     # 監視をやめたときに保存済みの投稿がどうなるか。
     # 画面で警告の文面を変えるために持つ（黙って消えるのが一番困る）。
     #   "delete" … 保存済みの投稿も消える（戻せない）
@@ -342,6 +346,18 @@ class Source:
     def update_account(self, handle, display_name=None, categories=None):
         """渡されたものだけ更新する。(ok, エラー文)。"""
         return False, "この出自ではアカウントを編集できません"
+
+    def archived_accounts(self, conn):
+        """監視をやめたが、投稿は残っている相手。"""
+        return []
+
+    def restore_account(self, handle):
+        """監視を再開する。(ok, エラー文)。"""
+        return False, "この出自は監視の再開に対応していません"
+
+    def purge_account(self, handle):
+        """保存済みの投稿ごと完全に消す。(ok, エラー文)。"""
+        return False, "この出自は完全削除に対応していません"
 
     def remove_account(self, handle):
         """監視をやめる。(ok, エラー文)。効果は remove_effect のとおり。"""
@@ -552,19 +568,71 @@ class XSource(Source):
 
     supports_account_add = True
 
-    # X側の削除は保存済みツイートも消す（既存の挙動）。
-    # タイムラインが accounts との INNER JOIN なので、行を残しても
-    # 表示は戻らず、中途半端な状態になるため。
-    remove_effect = "delete"
+    # 監視をやめても保存済みの投稿は消さない（v66）。
+    #
+    # v65までは行ごと消していた。タイムラインが accounts との
+    # INNER JOIN なので「行を消す＝過去の投稿も見えなくなる」作りで、
+    # **見るために集めたものを、見るのをやめた拍子に失っていた。**
+    # いまは行を残して is_target=0 にするだけ。JOIN は成立したままなので、
+    # アーカイブ分も今までどおり一覧・検索・投稿主のページに出る。
+    supports_archive = True
+    remove_effect = "archive"
+
+    def _is_target(self, conn):
+        """screen_name → 監視中か。古いDB（列が無い）では全部 True。"""
+        try:
+            return {r["screen_name"]: bool(r["is_target"]) for r in conn.execute(
+                "SELECT screen_name, is_target FROM accounts")}
+        except sqlite3.Error:
+            return {}
 
     def list_accounts(self, conn):
         import seed_accounts
         accounts, _cats = seed_accounts._load_from_json()
         last = {r["screen_name"]: r["last_scraped_at"] for r in conn.execute(
             "SELECT screen_name, last_scraped_at FROM accounts")}
+        live = self._is_target(conn)
+        # アーカイブ済みはここに出さない（下の archived_accounts に回す）
         return [{"handle": sn, "display_name": dn, "categories": list(cats),
                  "last_at": last.get(sn), "source": self.name}
-                for sn, dn, cats in accounts]
+                for sn, dn, cats in accounts if live.get(sn, True)]
+
+    def archived_accounts(self, conn):
+        """
+        監視をやめたが投稿は残っている相手。
+
+        何件残っているかも出す。「消していない」と書くより、
+        件数が見えるほうが安心できる。
+        """
+        try:
+            rows = conn.execute(
+                "SELECT screen_name, display_name, categories, archived_at"
+                " FROM accounts WHERE is_target = 0"
+                " ORDER BY archived_at DESC, screen_name").fetchall()
+        except sqlite3.Error:
+            return []
+        if not rows:
+            return []
+        names = [r["screen_name"] for r in rows]
+        ph = ",".join("?" * len(names))
+        counts = {}
+        try:
+            counts = {r["screen_name"]: r["n"] for r in conn.execute(
+                f"SELECT screen_name, COUNT(*) AS n FROM tweets"
+                f" WHERE screen_name IN ({ph}) GROUP BY screen_name", names)}
+        except sqlite3.Error:
+            pass
+        out = []
+        for r in rows:
+            out.append({
+                "handle": r["screen_name"],
+                "display_name": r["display_name"] or r["screen_name"],
+                "categories": json.loads(r["categories"] or "[]"),
+                "archived_at": (r["archived_at"] or "")[:16].replace("T", " "),
+                "posts": counts.get(r["screen_name"], 0),
+                "source": self.name,
+            })
+        return out
 
     def available_categories(self, conn):
         import seed_accounts
@@ -644,9 +712,63 @@ class XSource(Source):
         return True, ""
 
     def remove_account(self, handle):
+        """
+        巡回をやめる。**何も消さない。**
+
+        accounts.json からは外さない。表示名とカテゴリを覚えたまま
+        戻せるようにするため（JSONはいま知っている相手の台帳で、
+        巡回するかどうかは別の話）。
+        """
+        from db import get_conn
+        handle = (handle or "").strip().lstrip("@")
+        if not handle:
+            return False, "ユーザー名を入れてください"
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "UPDATE accounts SET is_target = 0, archived_at = ?"
+                " WHERE screen_name = ? AND is_target = 1",
+                (datetime.now(timezone.utc).isoformat(), handle))
+            conn.commit()
+            if not cur.rowcount:
+                return False, f"@{handle} は監視していません"
+        except sqlite3.Error as e:
+            return False, f"やめられませんでした: {type(e).__name__}: {e}"
+        finally:
+            conn.close()
+        return True, ""
+
+    def restore_account(self, handle):
+        """巡回を再開する。カテゴリは覚えたままなので付け直しは要らない。"""
+        from db import get_conn
+        handle = (handle or "").strip().lstrip("@")
+        conn = get_conn()
+        try:
+            cur = conn.execute(
+                "UPDATE accounts SET is_target = 1, archived_at = NULL"
+                " WHERE screen_name = ?", (handle,))
+            conn.commit()
+            if not cur.rowcount:
+                return False, f"@{handle} は登録されていません"
+        except sqlite3.Error as e:
+            return False, f"戻せませんでした: {type(e).__name__}: {e}"
+        finally:
+            conn.close()
+        return True, ""
+
+    def purge_account(self, handle):
+        """
+        保存済みの投稿ごと完全に消す。**戻せない。**
+
+        v65までの「削除」と同じ。画像のファイル自体はここでは消さない
+        （どの投稿からも参照されなくなった画像は、ストレージ画面の
+        掃除でまとめて落とす）。
+        """
         import seed_accounts
         from db import get_conn
         handle = (handle or "").strip().lstrip("@")
+        if not handle:
+            return False, "ユーザー名を入れてください"
         accounts, cats = seed_accounts._load_from_json()
         self._write([a for a in accounts if a[0] != handle], cats)
         conn = get_conn()
@@ -880,6 +1002,7 @@ class IgSource(Source):
     # ただし **一覧からは消える**。表示は is_target=1 のホワイトリストで
     # 絞っているため。消えるのが「ファイルごと」ではなく「表示から」だと
     # 分かるように、画面の文面を remove_effect で変える。
+    supports_archive = True
     remove_effect = "hide"
 
     def list_accounts(self, conn):
@@ -1000,6 +1123,59 @@ class IgSource(Source):
             return True, ""
         except Exception as e:
             return False, f"編集できませんでした: {type(e).__name__}: {e}"
+        finally:
+            conn.close()
+
+    def archived_accounts(self, conn):
+        """
+        監視をやめたが、投稿は残っている相手。
+
+        IGは X と違い、やめると**一覧からは消える**（表示を監視対象に
+        絞っているため）。投稿主のページからは今までどおり見られる。
+        """
+        if not self.available(conn):
+            return []
+        S = self.schema
+        try:
+            rows = conn.execute(
+                f"SELECT username, full_name, categories_json FROM {S}.accounts"
+                f" WHERE COALESCE(is_target, 1) = 0 ORDER BY username").fetchall()
+        except sqlite3.Error:
+            return []
+        out = []
+        for r in rows:
+            n = 0
+            try:
+                n = conn.execute(f"SELECT COUNT(*) FROM {S}.posts"
+                                 " WHERE owner_username = ?",
+                                 (r["username"],)).fetchone()[0]
+            except sqlite3.Error:
+                pass
+            out.append({
+                "handle": r["username"],
+                "display_name": r["full_name"] or r["username"],
+                "categories": json.loads(r["categories_json"] or "[]"),
+                "archived_at": "",
+                "posts": n,
+                "source": self.name,
+            })
+        return out
+
+    def restore_account(self, handle):
+        """監視を再開する。カテゴリは残っているので付け直しは要らない。"""
+        handle = self.normalize_owner((handle or "").strip().lstrip("@"))
+        conn = self._b.write_conn()
+        if conn is None:
+            return False, "IGのアーカイブに書き込めません"
+        try:
+            cur = conn.execute(
+                "UPDATE accounts SET is_target = 1 WHERE username=?", (handle,))
+            conn.commit()
+            if not cur.rowcount:
+                return False, f"@{handle} は登録されていません"
+            return True, ""
+        except Exception as e:
+            return False, f"戻せませんでした: {type(e).__name__}: {e}"
         finally:
             conn.close()
 

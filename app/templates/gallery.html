@@ -2,15 +2,15 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ギャラリー - X-Ray</title>
-<script>(function(){const t=localStorage.getItem('xray-theme')||'light';document.documentElement.setAttribute('data-theme',t);})();</script>
+<title>Gallery - X-Ray</title>
+{% include '_theme.html' %}
 {% include '_style.html' %}
 </head>
 <body>
 {% set src_base = '/gallery?category=' ~ current_category ~ ('&r18=1' if show_r18 else '') %}
 {% set active_page = 'gallery' %}
 <header>
-    <div class="header-left"><h1>ギャラリー</h1>
+    <div class="header-left"><h1>Gallery</h1>
     <div class="meta">{{ items|length }}枚表示中</div></div>
     {% include '_src_select.html' %}
     <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>

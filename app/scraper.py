@@ -13,6 +13,7 @@ import os
 import shutil
 import sys
 import hashlib
+import sqlite3
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
@@ -453,9 +454,25 @@ def prune_scrape_log(days: int | None = None) -> int:
 
 
 def get_all_screen_names():
+    """
+    巡回する相手。**アーカイブ済み（is_target=0）は含めない。**
+
+    v66から、監視をやめても行と投稿は残す。残っている行をそのまま
+    巡回すると、やめたはずの相手を取り続けることになる。
+
+    列が無い古いDBでも動かす（マイグレーション前に worker が起きても、
+    取得そのものは止めない）。
+    """
     conn = get_conn()
-    rows = conn.execute("SELECT screen_name FROM accounts").fetchall()
-    conn.close()
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT screen_name FROM accounts WHERE COALESCE(is_target, 1) = 1"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = conn.execute("SELECT screen_name FROM accounts").fetchall()
+    finally:
+        conn.close()
     return [r["screen_name"] for r in rows]
 
 

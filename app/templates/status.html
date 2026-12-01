@@ -3,14 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>状態 - X-Ray</title>
-<script>
-// ページ描画前にテーマを即適用（チカチカ防止）
-(function() {
-    const t = localStorage.getItem('xray-theme') || 'light';
-    document.documentElement.setAttribute('data-theme', t);
-})();
-</script>
+<title>Status - X-Ray</title>
+{% include '_theme.html' %}
 {% include '_style.html' %}
 <style>
 /* 表はこのページだけのもの。色は共通のトークンから取る。
@@ -37,7 +31,7 @@
 
 <header>
     <div class="header-left">
-        <h1>状態</h1>
+        <h1>Status</h1>
         <div class="meta">取得が動いているか、どこで転んだかを見る画面</div>
     </div>
     <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>

@@ -209,7 +209,7 @@ check("IGの効果を説明する", "取得も表示もされません" in h)
 nav = cl.get("/").get_data(as_text=True)
 # v64でナビは線のアイコンになった。名前は aria-label / title で持つ
 check("ナビにミュートへの導線がある",
-      'href="/mutes"' in nav and 'aria-label="ミュート"' in nav)
+      'href="/mutes"' in nav and 'aria-label="Mutes"' in nav)
 check("ナビに旧表記が無い", "IGミュート" not in nav)
 
 # ---------------------------------------------------------------------

@@ -241,13 +241,15 @@ print("\n== [5] 監視をやめたときの消え方が出自で違う ==")
 
 x_src = web.sources.by_name("x")
 ig_src = web.sources.by_name("ig")
-check("Xは保存済みも消える", x_src.remove_effect == "delete")
+# v66から X は「止めるだけ・消さない」。消すのは別操作（完全に削除）。
+check("Xは止めても残る", x_src.remove_effect == "archive", x_src.remove_effect)
 check("IGは一覧から消えるだけ", ig_src.remove_effect == "hide")
 
 h = cl.get("/manage").get_data(as_text=True)
-check("Xのボタンは「削除」", ">削除" in h.replace("\n", "").replace(" ", ""))
-check("IGのボタンは「監視をやめる」", "監視をやめる" in h)
-check("Xは戻せないと警告する", "戻せません" in h)
+check("ボタンは「巡回を停止」", "巡回を停止" in h)
+check("「削除」単体のボタンは出さない",
+      ">削除<" not in h.replace("\n", "").replace(" ", ""))
+check("Xは消えないと説明する", "消えません" in h)
 check("IGは消えないと説明する", "消しません" in h)
 
 # IG: 戻せること。行を残しているのはカテゴリごと戻すため
@@ -265,7 +267,8 @@ check("登録し直せる", r.get("ok"), str(r))
 check("再登録でカテゴリが消えない",
       json.loads(ig_row()["categories_json"]) == ["art"], str(ig_row()))
 
-# X: 保存済みツイートも消える（既存の挙動）
+# X: 止めても消えない（v66）。消すのは「完全に削除」のほう。
+#    止めたあと何が残るかは dev/archive_check.py が詳しく見ている。
 c = db.get_conn()
 c.execute("INSERT INTO tweets (tweet_id, screen_name, content, created_at,"
           " url, media_json, local_media_json, fetched_at)"
@@ -273,7 +276,20 @@ c.execute("INSERT INTO tweets (tweet_id, screen_name, content, created_at,"
 c.commit()
 c.close()
 r = post("/api/account/delete", source="x", screen_name="jack")
-check("Xの削除ができる", r.get("ok"), str(r))
+check("Xの巡回を止められる", r.get("ok"), str(r))
+c = db.get_conn()
+n_acc = c.execute("SELECT COUNT(*) AS n FROM accounts"
+                  " WHERE screen_name='jack'").fetchone()["n"]
+n_tw = c.execute("SELECT COUNT(*) AS n FROM tweets"
+                 " WHERE screen_name='jack'").fetchone()["n"]
+c.close()
+check("accounts の行は残る", n_acc == 1, str(n_acc))
+check("ツイートも残る", n_tw == 1, str(n_tw))
+check("accounts.json にも残る", x_json() != [], str(x_json()))
+
+# 完全削除は今までどおり消える
+r = post("/api/account/purge", source="x", screen_name="jack")
+check("完全削除ができる", r.get("ok"), str(r))
 c = db.get_conn()
 n_acc = c.execute("SELECT COUNT(*) AS n FROM accounts"
                   " WHERE screen_name='jack'").fetchone()["n"]

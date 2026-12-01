@@ -1,0 +1,33 @@
+{# ライト／ダークの切り替え。**<head> の中で読む。**
+
+   描画が始まる前に data-theme を立てないと、ダークの人に白い画面が
+   一瞬出る。だから <head> に置き、defer も async も付けない。
+
+   v66までは同じ処理が5か所（_scripts.html・storage・manage・status・
+   mutes）に写してあり、管理画面だけ toggleTheme が無くてボタンが
+   効かなかった。1か所にまとめてある。 #}
+<script>
+(function () {
+    var t = 'light';
+    try { t = localStorage.getItem('xray-theme') || 'light'; } catch (e) {}
+    document.documentElement.setAttribute('data-theme', t);
+})();
+
+function updateThemeBtn(theme) {
+    var btn = document.getElementById('theme-btn');
+    if (btn) btn.textContent = theme === 'dark' ? '☀️ ライト' : '🌙 ダーク';
+}
+
+function toggleTheme() {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var next = cur === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', next);
+    try { localStorage.setItem('xray-theme', next); } catch (e) {}
+    updateThemeBtn(next);
+}
+
+// ボタンの字は、描画が済んでから合わせる（<head> ではまだ存在しない）
+document.addEventListener('DOMContentLoaded', function () {
+    updateThemeBtn(document.documentElement.getAttribute('data-theme'));
+});
+</script>

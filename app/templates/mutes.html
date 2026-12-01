@@ -3,19 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ミュート - X-Ray</title>
-<script>
-// ページ描画前にテーマを即適用（チカチカ防止）
-(function() {
-    const t = localStorage.getItem('xray-theme') || 'light';
-    document.documentElement.setAttribute('data-theme', t);
-})();
-</script>
+<title>Mutes - X-Ray</title>
+{% include '_theme.html' %}
 {% include '_style.html' %}
 </head>
 <body>
 <header>
-    <div class="header-left"><h1>ミュート</h1></div>
+    <div class="header-left"><h1>Mutes</h1></div>
     <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
 </header>
 

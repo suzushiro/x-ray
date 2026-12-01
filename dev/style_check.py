@@ -86,6 +86,31 @@ check(f"使っている {len(used)}クラスに定義がある",
       not orphan, f"定義なし: {orphan[:10]}")
 
 # ---------------------------------------------------------------------
+print("\n== ページ内 <style> が共通CSSを壊していないか ==")
+# 共通CSSは @layer components にある。ページの <style> は層の外で、
+# **層の外は層の中に必ず勝つ**（詳細度は関係ない）。そこに素の要素名で
+# 並びの指定を書くと、その要素に付いた共通クラスの並びごと潰れる。
+#
+# v66で実際にあった: manage.html の `label { display: block }` が
+# `.cat-check`（ラベルで作った丸い札）の inline-flex を潰し、
+# 文字が18px上にずれていた。
+LAYOUT = ("display", "align-items", "justify-content", "position",
+          "flex", "grid-template", "float")
+bare = []
+for f in sorted(TPL.glob("*.html")):
+    body = "\n".join(re.findall(r"<style>(.*?)</style>", f.read_text(), re.S))
+    for m in re.finditer(r"(^|\})\s*([^{}@/]+?)\s*\{([^}]*)\}", body, re.M):
+        sels, decls = m.group(2), m.group(3)
+        if not any(p_ in decls for p_ in LAYOUT):
+            continue
+        for sel in sels.split(","):
+            sel = sel.strip()
+            # 素の要素名だけ（クラス・id・:not() で絞っていない）か
+            if re.fullmatch(r"[a-z][a-z0-9]*", sel):
+                bare.append(f"{f.name}: {sel}")
+check("素の要素名で並びを指定していない", not bare, "; ".join(bare[:4]))
+
+# ---------------------------------------------------------------------
 print("\n== ダークモード ==")
 check("ライトの色がある", ":root" in src and "--c-bg:" in src)
 check("ダークの色がある", '[data-theme="dark"]' in src)
@@ -103,10 +128,12 @@ for f in sorted(TPL.glob("*.html")):
     if f.name.startswith("_"):
         continue
     s = f.read_text()
-    if "theme-btn" not in s and "xray-theme" not in s:
+    if "theme-btn" not in s and "_theme.html" not in s:
         continue          # テーマを扱わない画面（あれば）
-    check(f"{f.name} が描画前にテーマを当てる",
-          "xray-theme" in s and "data-theme" in s)
+    # v66から先読みは _theme.html 1か所。<head> で読むこと（描画後だと
+    # ダークの人に白い画面が一瞬出る）。
+    head = s[:s.index("</head>")] if "</head>" in s else ""
+    check(f"{f.name} が <head> でテーマを当てる", "_theme.html" in head)
 
 # ---------------------------------------------------------------------
 print("\n== 文字と背景のコントラスト ==")

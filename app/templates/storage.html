@@ -2,8 +2,8 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ストレージ - X-Ray</title>
-<script>(function(){const t=localStorage.getItem('xray-theme')||'light';document.documentElement.setAttribute('data-theme',t);})();</script>
+<title>Storage - X-Ray</title>
+{% include '_theme.html' %}
 {% include '_style.html' %}
 <style>
 .st-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
@@ -20,7 +20,7 @@
 </head>
 <body>
 <header>
-    <div class="header-left"><h1>ストレージ</h1></div>
+    <div class="header-left"><h1>Storage</h1></div>
     <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
 </header>
 {% set active_page = 'storage' %}
@@ -86,7 +86,6 @@
 </div>
 
 <script>
-function toggleTheme(){const c=document.documentElement.getAttribute('data-theme');const n=c==='dark'?'light':'dark';document.documentElement.setAttribute('data-theme',n);localStorage.setItem('xray-theme',n);document.getElementById('theme-btn').textContent=n==='dark'?'☀️ ライト':'🌙 ダーク';}
 updateThemeBtn=function(t){const b=document.getElementById('theme-btn');if(b)b.textContent=t==='dark'?'☀️ ライト':'🌙 ダーク';};
 updateThemeBtn(document.documentElement.getAttribute('data-theme'));
 

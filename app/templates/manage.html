@@ -3,13 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>管理 - X-Ray</title>
-<script>
-(function() {
-    const t = localStorage.getItem('xray-theme') || 'light';
-    document.documentElement.setAttribute('data-theme', t);
-})();
-</script>
+<title>Manage - X-Ray</title>
+{% include '_theme.html' %}
 {% include '_style.html' %}
 <style>
 /* この画面だけのもの。共通の見た目（ボタン・タブ・行）は
@@ -22,7 +17,12 @@
 .section h2 { font-size: 15px; margin-bottom: 14px;
               display: flex; align-items: center; gap: 6px; }
 
-label { display: block; font-size: 13px; color: var(--c-dim);
+/* **素の要素名で書かない。** 共通CSSは @layer components にあり、
+   ページ内のこの <style> は層の外。層の外は層の中に**必ず勝つ**ので、
+   ここに `label { display: block }` と書くと、`.cat-check`（ラベルで
+   作った丸い札）の inline-flex まで潰れて、文字が上端に寄る。
+   v66で実際にそうなっていた（文字が18px上にずれていた）。 */
+label:not(.cat-check) { display: block; font-size: 13px; color: var(--c-dim);
         margin: 12px 0 4px; }
 input[type="text"], textarea {
     width: 100%; padding: 10px 12px; border-radius: 10px;
@@ -61,9 +61,16 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
 <body>
 
 <header>
-    <h1>管理</h1>
-    <a href="/" class="back-link">← ビューアに戻る</a>
+    <div class="header-left"><h1>Manage</h1>
+        <div class="meta">監視対象・カテゴリ・クッキー</div>
+    </div>
+    <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
 </header>
+
+{# 左レールはこの画面にも出す。管理だけ行き止まりだと、
+   見終わったあと戻る導線がブラウザの戻るしかない。 #}
+{% set active_page = 'manage' %}
+{% include '_nav.html' %}
 
 <main>
     <!-- 出自の切り替え。追加できる出自だけが並ぶ -->
@@ -128,7 +135,7 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
             <h2>📋 {{ g.label }} の登録済み（{{ g.accounts|length }}件）</h2>
             {% for a in g.accounts %}
             <div class="account-row" data-handle="{{ a.handle }}"
-                 data-src="{{ g.name }}">
+                 data-src="{{ g.name }}" data-effect="{{ g.remove_effect }}">
                 <div class="account-info">
                     <span class="account-name">{{ a.display_name }}</span>
                     <span class="account-handle">@{{ a.handle }}</span>
@@ -171,7 +178,8 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
                         さかのぼり登録</button>
                     {% endif %}
                     <button class="btn btn-danger" onclick="removeAccount(this)">
-                        {% if g.remove_effect == 'delete' %}削除{% else %}監視をやめる{% endif %}
+                        {% if g.remove_effect == 'delete' %}削除
+                        {%- else %}巡回を停止{% endif %}
                     </button>
                 </div>
             </div>
@@ -180,20 +188,62 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
             <div class="off-note">まだ登録がありません。</div>
             {% endif %}
 
-            {% if g.remove_effect == 'hide' %}
+            {% if g.remove_effect == 'archive' %}
+            <div class="note">
+                「巡回を停止」は取得をやめるだけで、<strong>保存済みの投稿や画像は
+                消えません</strong>。一覧・検索・投稿主のページには今までどおり出ます。
+                下の「アーカイブ」からいつでも巡回を再開できます（カテゴリも残ります）。
+            </div>
+            {% elif g.remove_effect == 'hide' %}
             <div class="warn">
-                「監視をやめる」は保存済みの投稿を<strong>消しません</strong>が、
+                「巡回を停止」は保存済みの投稿を<strong>消しません</strong>が、
                 一覧には出なくなります（表示は監視対象だけに絞っているため）。
-                登録し直せばカテゴリごと戻ります。
+                投稿主のページからは見られます。下の「アーカイブ」から戻せます。
             </div>
             {% else %}
             <div class="warn">
                 「削除」は<strong>保存済みのポストも消えます。戻せません。</strong>
-                取得を止めるだけにしたい場合は、いまのところ
-                <code>data/accounts.json</code> を直接編集してください。
             </div>
             {% endif %}
         </div>
+
+        {# 巡回をやめた相手。消していないことが件数で見えるようにする #}
+        {% if g.archived %}
+        <div class="section">
+            <h2>🗄 {{ g.label }} のアーカイブ（{{ g.archived|length }}件）</h2>
+            <div class="note" style="margin-bottom:12px">
+                巡回は止まっていますが、保存済みの投稿は残っています。
+            </div>
+            {% for a in g.archived %}
+            <div class="account-row" data-handle="{{ a.handle }}"
+                 data-src="{{ g.name }}">
+                <div class="account-info">
+                    <span class="account-name">{{ a.display_name }}</span>
+                    <span class="account-handle">@{{ a.handle }}</span>
+                    <span class="mini-pill">{{ "{:,}".format(a.posts) }}件 保存済み</span>
+                    <div class="account-cats">
+                        {% for c in a.categories %}
+                        <span class="mini-pill">{{ c }}</span>
+                        {% endfor %}
+                        {% if a.archived_at %}
+                        <span class="mini-pill">{{ a.archived_at }} 停止</span>
+                        {% endif %}
+                    </div>
+                    <div class="msg m-edit"></div>
+                </div>
+                <div class="row-btns">
+                    <button class="btn" onclick="restoreAccount(this)">巡回を再開</button>
+                    <button class="btn-sub danger" onclick="purgeAccount(this)">
+                        完全に削除</button>
+                </div>
+            </div>
+            {% endfor %}
+            <div class="warn">
+                「完全に削除」は<strong>保存済みの投稿も画像の参照も消えます。
+                戻せません。</strong>
+            </div>
+        </div>
+        {% endif %}
         {# クッキーは X の取得に使うもの。IGの枠に出ていると紛らわしいので
            X の枠の中に置く #}
         {% if g.name == 'x' %}
@@ -333,6 +383,48 @@ async function saveAccount(btn) {
     }
 }
 
+// 巡回の再開。カテゴリは残っているので付け直しは要らない
+async function restoreAccount(btn) {
+    const row = btn.closest('.account-row');
+    const fd = new FormData();
+    fd.set('source', row.dataset.src);
+    fd.set('screen_name', row.dataset.handle);
+    btn.disabled = true;
+    try {
+        const d = await post('/api/account/restore', fd);
+        if (d.ok) { location.reload(); return; }
+        alert(d.error);
+    } catch (e) {
+        alert('通信エラー: ' + e);
+    }
+    btn.disabled = false;
+}
+
+// 完全削除。戻せないので、ユーザー名を打ってもらう
+async function purgeAccount(btn) {
+    const row = btn.closest('.account-row');
+    const h = row.dataset.handle;
+    const typed = prompt(`@${h} を完全に削除します。保存済みの投稿も消えます。`
+        + '\n\n戻せません。続けるならユーザー名を入力してください:');
+    if (typed === null) return;
+    if (typed.trim().replace(/^@/, '').toLowerCase() !== h.toLowerCase()) {
+        alert('ユーザー名が一致しません。中止しました。');
+        return;
+    }
+    const fd = new FormData();
+    fd.set('source', row.dataset.src);
+    fd.set('screen_name', h);
+    btn.disabled = true;
+    try {
+        const d = await post('/api/account/purge', fd);
+        if (d.ok) { location.reload(); return; }
+        alert(d.error);
+    } catch (e) {
+        alert('通信エラー: ' + e);
+    }
+    btn.disabled = false;
+}
+
 async function addBackfill(btn) {
     const row = btn.closest('.account-row');
     const h = row.dataset.handle;
@@ -365,12 +457,17 @@ async function removeAccount(btn) {
     const row = btn.closest('.account-row');
     const h = row.dataset.handle;
     const src = row.dataset.src;
-    // 消え方が出自によって違うので、文面も変える
-    const destructive = btn.textContent.trim() === '削除';
-    const q = destructive
+    // 何が起きるかは出自によって違うので、文面も変える。
+    // **ここを一枚の文面で済ませない。** 「消えません」と「消えます」を
+    // 同じダイアログにすると、押し間違いが取り返しのつかない消去になる。
+    const effect = row.dataset.effect || 'archive';
+    const q = effect === 'delete'
         ? `@${h} を削除しますか？\n\n保存済みのポストも消えます。戻せません。`
-        : `@${h} の監視をやめますか？\n\n保存済みの投稿は消えませんが、`
-          + '一覧には出なくなります。登録し直せば戻ります。';
+        : effect === 'hide'
+        ? `@${h} の巡回を止めますか？\n\n保存済みの投稿は消えませんが、`
+          + '一覧には出なくなります（投稿主のページからは見られます）。'
+        : `@${h} の巡回を止めますか？\n\n保存済みの投稿も画像も消えません。`
+          + '一覧・検索にも今までどおり出ます。いつでも再開できます。';
     if (!confirm(q)) return;
 
     const fd = new FormData();
@@ -380,7 +477,10 @@ async function removeAccount(btn) {
     try {
         const d = await post('/api/account/delete', fd);
         if (d.ok) {
-            row.remove();
+            // アーカイブの節に出し直すので、読み直すのがいちばん確実。
+            // 行を消すだけだと「どこへ行ったのか」が分からない。
+            location.reload();
+            return;
         } else {
             alert(d.error);
             btn.disabled = false;

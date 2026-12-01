@@ -152,7 +152,7 @@
     /* 版はレールの足元に小さく。B150 の BETA と同じ置き方 */
     .xnav::after {
         content: attr(data-version);
-        @apply mt-auto pt-5 text-[10px];
+        @apply pt-4 pb-1 text-[10px];
         font-family: var(--font-mono);
         letter-spacing: .12em;
         color: var(--c-dim);
@@ -164,6 +164,8 @@
         transition: background .12s, color .12s;
     }
     .xnav a:hover { background: var(--c-surface-2); color: var(--c-ink); }
+    /* 管理（設定）は他と役割が違うので、少し離して足元に置く */
+    .xnav a.xnav-last { @apply mt-auto; }
     .xnav a.active { background: var(--c-accent-soft); color: var(--c-ink); }
     /* アイコンの下に出す小さなラベル。絵文字だけだと意味が取りづらい */
     .xnav a span { @apply hidden; }
@@ -178,6 +180,7 @@
         background: var(--c-surface);
         color: var(--c-ink);
         cursor: pointer;
+            line-height: 1;
     }
     .src-select:hover { background: var(--c-surface-2); }
     .src-warn { @apply text-xs; color: var(--c-alert); }
@@ -226,6 +229,7 @@
         border-color: var(--c-line);
         color: var(--c-ink);
         transition: background .15s;
+            line-height: 1;
     }
     .theme-btn:hover { background: var(--c-surface-2); }
 
@@ -402,6 +406,7 @@
         border-color: var(--c-line);
         background: var(--c-surface-2);
         color: var(--c-dim);
+            line-height: 1;
     }
     .src-ig {
         border-color: color-mix(in srgb, var(--c-alert) 45%, transparent);
@@ -425,6 +430,7 @@
         letter-spacing: .08em;
         border-color: var(--c-line);
         color: var(--c-dim);
+            line-height: 1;
     }
 
     .tweet-content {
@@ -727,10 +733,14 @@
         background: var(--c-accent);
         color: var(--c-on-accent);
         transition: filter .12s;
+            line-height: 1;
     }
     .btn:hover { filter: brightness(1.08); }
 
-    .st-btn, .m-add, .m-edit, .tmb-go, .tmb-cancel {
+    /* `.btn-sub` は単独でも使う（管理画面の「編集」など）。
+       `.btn` に足す飾りだと思って形を書かずにいたため、
+       余白も角丸も付かない裸の文字になっていた（v66で発覚）。 */
+    .st-btn, .btn-sub, .m-add, .m-edit, .tmb-go, .tmb-cancel {
         @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5
                rounded-full border px-4 text-[11px] font-semibold uppercase;
         font-family: var(--font-mono);
@@ -739,17 +749,17 @@
         background: var(--c-surface);
         color: var(--c-ink);
         transition: background .12s, border-color .12s;
+            line-height: 1;
     }
-    .st-btn:hover, .m-add:hover, .m-edit:hover { background: var(--c-surface-2); }
-    .btn-sub {
-        @apply border;
-        background: var(--c-surface);
-        border-color: var(--c-line);
-        color: var(--c-ink);
+    .st-btn:hover, .btn-sub:hover, .m-add:hover, .m-edit:hover {
+        background: var(--c-surface-2);
+        filter: none;
     }
-    .btn-sub:hover { background: var(--c-surface-2); filter: none; }
     .btn-danger, .danger {
-        @apply border;
+        @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5
+               rounded-full border px-4 text-[11px] font-semibold uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
         background: transparent;
         border-color: color-mix(in srgb, var(--c-danger) 45%, transparent);
         color: var(--c-danger);
@@ -771,6 +781,7 @@
         letter-spacing: .08em;
         border-color: var(--c-line);
         color: var(--c-dim);
+            line-height: 1;
     }
     .msg { @apply text-[13px]; color: var(--c-dim); }
     .msg.ok { color: var(--c-ok); }
@@ -814,6 +825,7 @@
         border-color: var(--c-line);
         background: var(--c-surface);
         color: var(--c-dim);
+            line-height: 1;
     }
     .cat-check input { @apply cursor-pointer; }
     .e-name, .f-name, .f-handle, .e-cats, .f-cats, .m-add, .m-edit { @apply text-[13px]; }

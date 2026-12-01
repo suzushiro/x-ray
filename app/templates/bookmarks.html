@@ -2,14 +2,14 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ブックマーク - X-Ray</title>
-<script>(function(){const t=localStorage.getItem('xray-theme')||'light';document.documentElement.setAttribute('data-theme',t);})();</script>
+<title>Bookmarks - X-Ray</title>
+{% include '_theme.html' %}
 {% include '_style.html' %}
 </head>
 <body>
 {% from '_macros.html' import tweet_card with context %}
 <header>
-    <div class="header-left"><h1>ブックマーク</h1>
+    <div class="header-left"><h1>Bookmarks</h1>
     <div class="meta">{{ tweets|length }}件保存済み</div></div>
     <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
 </header>

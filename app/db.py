@@ -55,7 +55,11 @@ SCHEMA = [
         categories TEXT NOT NULL,   -- JSON array
         user_id TEXT,               -- X internal numeric id (twscrapeが解決)
         profile_image_url TEXT,     -- アイコン画像URL
-        last_scraped_at TEXT
+        last_scraped_at TEXT,
+        -- 監視をやめても行は残す。保存済みの投稿は accounts との
+        -- JOIN で引いているので、行を消すと**過去の投稿まで見えなくなる**。
+        is_target INTEGER NOT NULL DEFAULT 1,
+        archived_at TEXT
     )"""),
 
     ("tweets", """
@@ -326,6 +330,18 @@ def _m7(conn):
     """)
 
 
+def _m8(conn):
+    """
+    監視をやめた相手を「アーカイブ」として残せるようにする（v66）。
+
+    v65までは監視をやめると保存済みの投稿ごと消していた。
+    見るために集めたものを、見るのをやめた拍子に失う作りだったので、
+    行を残して `is_target=0` にするだけにした。
+    """
+    add_column(conn, "accounts", "is_target", "INTEGER NOT NULL DEFAULT 1")
+    add_column(conn, "accounts", "archived_at", "TEXT")
+
+
 MIGRATIONS = [
     (1, "accounts に profile_image_url", _m1),
     (2, "tweets に video_json / reply_to_tweet_id /"
@@ -335,6 +351,7 @@ MIGRATIONS = [
     (5, "擬似アカウントの行を run_log へ移す（v58）", _m5),
     (6, "全文検索の索引 tweets_fts を撤去（v58）", _m6),
     (7, "X側のミュート表 muted_accounts を追加（v61）", _m7),
+    (8, "accounts に is_target / archived_at（監視をやめても残す・v66）", _m8),
 ]
 
 
