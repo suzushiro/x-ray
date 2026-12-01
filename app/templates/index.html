@@ -85,6 +85,11 @@
 
 {% include '_nav.html' %}
 
+{# 横に長い帯。見切れていることが分かるよう、両端に送りの
+   ボタンと影を出す（JSが幅を見て出し入れする）。 #}
+<div class="tabs-wrap">
+<button class="tabs-arrow tabs-prev" type="button" aria-label="前のカテゴリへ"
+        onclick="scrollTabs(this, -1)">‹</button>
 <nav class="tabs">
     <a href="/?category=all&source={{ current_source }}" class="tab {% if current_category == 'all' %}active{% endif %}">すべて</a>
     {% for cat in categories %}
@@ -93,6 +98,9 @@
     </a>
     {% endfor %}
 </nav>
+<button class="tabs-arrow tabs-next" type="button" aria-label="次のカテゴリへ"
+        onclick="scrollTabs(this, 1)">›</button>
+</div>
 
 <div class="with-rail">
 <main id="feed">

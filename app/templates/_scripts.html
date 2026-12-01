@@ -177,7 +177,15 @@ function adjustStickyTops() {
     // top を足すと画面外に押し出される（v63で一度やった）。
     const stacked = window.matchMedia('(max-width: 860px)').matches;
     if (nav) nav.style.top = stacked ? hH + 'px' : '';
-    if (tabs) tabs.style.top = (hH + (stacked && nav ? nav.offsetHeight : 0)) + 'px';
+    const wrap = document.querySelector('.tabs-wrap');
+    const above = hH + (stacked && nav ? nav.offsetHeight : 0);
+    if (wrap) wrap.style.top = above + 'px';
+    else if (tabs) tabs.style.top = above + 'px';
+
+    // 右カラムが潜らないよう、上に貼り付いているものの合計を配る。
+    // 決め打ちにすると、警告が出てヘッダーが高くなった日に潜る。
+    const fixedH = above + (wrap ? wrap.offsetHeight : (tabs ? tabs.offsetHeight : 0));
+    document.documentElement.style.setProperty('--sticky-top', fixedH + 'px');
 }
 adjustStickyTops();
 window.addEventListener('resize', adjustStickyTops);
@@ -228,6 +236,61 @@ window.addEventListener('resize', adjustStickyTops);
         }, 150);
     });
     document.addEventListener('xray:appended', (e) => sizeAll(e.detail.container));
+})();
+
+// ===== カテゴリの帯 =====
+//
+// 横に長いので、**見切れていることが分かるように**する。
+// スクロールバーは隠してあるため、何もしないと右に続きがあることが
+// 画面から読み取れない。両端の影と送りボタンで示し、端に着いたら
+// そのボタンを無効にする。
+(function () {
+    const wrap = document.querySelector('.tabs-wrap');
+    if (!wrap) return;
+    const box = wrap.querySelector('.tabs');
+    const prev = wrap.querySelector('.tabs-prev');
+    const next = wrap.querySelector('.tabs-next');
+
+    function update() {
+        const max = box.scrollWidth - box.clientWidth;
+        const x = box.scrollLeft;
+        wrap.classList.toggle('scrollable', max > 2);
+        wrap.classList.toggle('can-left', x > 2);
+        wrap.classList.toggle('can-right', x < max - 2);
+        if (prev) prev.disabled = x <= 2;
+        if (next) next.disabled = x >= max - 2;
+    }
+
+    window.scrollTabs = function (btn, dir) {
+        // 1回で見えている幅の7割だけ送る。全部送ると今いた場所を見失う
+        box.scrollBy({ left: dir * box.clientWidth * 0.7, behavior: 'smooth' });
+    };
+
+    box.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    // 縦ホイールしか無い環境でも横に送れるようにする
+    box.addEventListener('wheel', (e) => {
+        if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+        const max = box.scrollWidth - box.clientWidth;
+        if (max <= 2) return;
+        const x = box.scrollLeft;
+        // 端まで来たら縦スクロールに返す（帯で縦移動が詰まらないように）
+        if ((e.deltaY < 0 && x <= 0) || (e.deltaY > 0 && x >= max)) return;
+        e.preventDefault();
+        box.scrollLeft = x + e.deltaY;
+    }, { passive: false });
+
+    // 選んでいるカテゴリが隠れていたら、見える位置へ寄せる
+    const active = box.querySelector('.tab.active');
+    if (active) {
+        const a = active.getBoundingClientRect(), b = box.getBoundingClientRect();
+        if (a.left < b.left || a.right > b.right) {
+            box.scrollLeft += a.left - b.left - 40;
+        }
+    }
+    update();
+    // 文字の幅が確定してから測り直す
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(update);
 })();
 
 </script>

@@ -111,6 +111,41 @@ for f in sorted(TPL.glob("*.html")):
 check("素の要素名で並びを指定していない", not bare, "; ".join(bare[:4]))
 
 # ---------------------------------------------------------------------
+print("\n== 上に貼り付くものの重なり ==")
+#
+# ヘッダーとカテゴリの帯は sticky。右カラムもsticky。
+# **右カラムの top を決め打ちにすると、帯が高くなった日に潜る**
+# （警告が1行増えただけでそうなる。v66で実際に潜っていた）。
+# JSが測った合計を --sticky-top に入れ、CSSはそれを使う。
+scripts = (TPL / "_scripts.html").read_text()
+check("JSが --sticky-top を配る", "--sticky-top" in scripts)
+check("右カラムは --sticky-top を使う",
+      "var(--sticky-top" in src, "決め打ちの top になっている")
+check("右カラムの top が数字の決め打ちでない",
+      not re.search(r"\.status-rail\s*\{[^}]*top:\s*\d+px", src, re.S))
+
+# ---------------------------------------------------------------------
+print("\n== カテゴリの帯が見切れたままになっていないか ==")
+#
+# スクロールバーを隠しているので、何もしないと「右に続きがある」ことが
+# 画面から読み取れない。送りボタンと端のぼかしで示す。
+for name in ("index.html", "gallery.html"):
+    body = (TPL / name).read_text()
+    if 'class="tabs"' not in body:
+        continue
+    check(f"{name} の帯に送りボタンがある",
+          'class="tabs-wrap"' in body and "tabs-prev" in body and "tabs-next" in body)
+    check(f"{name} の送りボタンに名前がある", body.count("aria-label=\"") >= 2)
+    # ボタンは**スクロールする箱の外**に置く。中に入れると一緒に流れる
+    inner = body[body.index('<nav class="tabs">'):body.index("</nav>",
+                 body.index('<nav class="tabs">'))]
+    check(f"{name} の送りボタンは帯の外にある", "tabs-arrow" not in inner)
+check("帯が収まるときはボタンを出さない",
+      ".tabs-wrap:not(.scrollable) .tabs-arrow" in src)
+check("端のぼかしがある", "--tabs-mask" in src)
+check("端に着いたら無効にする", "disabled" in scripts and "can-right" in scripts)
+
+# ---------------------------------------------------------------------
 print("\n== ダークモード ==")
 check("ライトの色がある", ":root" in src and "--c-bg:" in src)
 check("ダークの色がある", '[data-theme="dark"]' in src)

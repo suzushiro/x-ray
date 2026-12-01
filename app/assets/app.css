@@ -252,15 +252,50 @@
     .health-link { @apply underline; color: inherit; }
 
     /* ===== カテゴリタブ =====
-       丸い錠剤をやめて下線に。数が多いので横スクロールは残す。 */
-    .tabs {
-        @apply sticky z-[9] flex gap-6 overflow-x-auto border-b px-8;
+       丸い錠剤をやめて下線に。数が多いので横スクロールは残す。
+
+       **見切れていることが分かるようにする。** 帯だけだと、右に
+       まだ続いていることが画面から読み取れない（スクロールバーは
+       隠してある）。両端に送りのボタンと影を出し、端に着いたら
+       そのボタンを無効にする。 */
+    .tabs-wrap {
+        @apply sticky z-[9] mx-auto flex w-full items-center gap-1 border-b px-4;
         top: 0;
+        max-width: 1120px;
         background: var(--c-bg);
         border-color: var(--c-line);
+    }
+    .tabs {
+        @apply flex min-w-0 flex-1 gap-6 overflow-x-auto scroll-smooth px-1;
         scrollbar-width: none;
+        /* 続きがある側だけ端をぼかす。JSが付ける印で切り替える */
+        -webkit-mask-image: var(--tabs-mask, none);
+        mask-image: var(--tabs-mask, none);
     }
     .tabs::-webkit-scrollbar { display: none; }
+    .tabs-wrap.can-left  { --tabs-mask: linear-gradient(90deg, transparent, #000 28px); }
+    .tabs-wrap.can-right { --tabs-mask: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+    .tabs-wrap.can-left.can-right {
+        --tabs-mask: linear-gradient(90deg, transparent, #000 28px,
+                     #000 calc(100% - 28px), transparent);
+    }
+
+    .tabs-arrow {
+        @apply flex size-8 shrink-0 cursor-pointer items-center justify-center
+               rounded-full border text-[15px] leading-none;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-ink);
+        transition: opacity .12s, background .12s;
+    }
+    .tabs-arrow:hover { background: var(--c-surface-2); }
+    .tabs-arrow:disabled { @apply cursor-default opacity-25; }
+    /* ‹ › は字面が中心からずれているので、片側だけ寄せて見た目を揃える */
+    .tabs-prev { padding-right: 2px; }
+    .tabs-next { padding-left: 2px; }
+    /* 収まりきっているときは出さない */
+    .tabs-wrap:not(.scrollable) .tabs-arrow { @apply hidden; }
+
     .tab {
         @apply inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap
                border-b-2 border-transparent text-[13px] no-underline;
@@ -274,7 +309,7 @@
         color: var(--c-ink);
     }
     .tab .badge {
-        @apply bg-transparent p-0 text-[11px] tabular-nums;
+        @apply border-0 bg-transparent p-0 text-[11px] tabular-nums;
         font-family: var(--font-mono);
         color: var(--c-dim);
     }
@@ -296,7 +331,9 @@
 
     .status-rail {
         @apply sticky flex w-[300px] shrink-0 flex-col gap-3.5 pt-4;
-        top: 84px;
+        /* ヘッダー＋タブの高さはJSが測って --sticky-top に入れる。
+           決め打ちにすると、警告が出て帯が高くなった時に潜る。 */
+        top: calc(var(--sticky-top, 84px) + 14px);
     }
     .sr-card {
         @apply rounded-xl border px-4 py-4;
@@ -353,8 +390,7 @@
 
     /* ヘッダーとタブも同じ列幅に収める。全幅のままだと、
        本文が中央に寄っているのに線だけ端まで伸びて見える。 */
-    body:has(.status-rail) header,
-    body:has(.status-rail) .tabs {
+    body:has(.status-rail) header {
         @apply mx-auto w-full;
         max-width: 1120px;
     }
@@ -996,7 +1032,7 @@
     .nav-src { @apply px-0 py-0; }
     .src-select { @apply min-h-10 flex-none; }
     main, .search-box, .profile-head, .storage-wrap { @apply px-4; }
-    header, .tabs { @apply px-4; }
+    header, .tabs-wrap { @apply px-3; }
 }
 
 /* 印刷と、動きを減らす設定 */
