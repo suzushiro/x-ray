@@ -132,6 +132,22 @@ def _finish(conn, rule_id, tweet_id, status, detail=""):
         pass
 
 
+# 取得用のプロキシを通さないための開き口。
+#
+# worker には HTTP_PROXY / HTTPS_PROXY が入っている。X の取得だけを
+# 専用回線から出すためのもので、**n8n は身内の宛先なので通す理由が無い**。
+# 既定の urlopen は環境変数を見にいくので、LAN内の n8n（192.168.x.x など）
+# まで取得用プロキシへ投げてしまい、届かない。
+# NO_PROXY は localhost と 127.0.0.1 しか見ていないので、これに頼れない。
+#
+# どうしてもプロキシ経由で出したいときのために NOTIFY_PROXY を見る。
+def _opener():
+    proxy = os.environ.get("NOTIFY_PROXY", "").strip()
+    handler = urllib.request.ProxyHandler(
+        {"http": proxy, "https": proxy} if proxy else {})
+    return urllib.request.build_opener(handler)
+
+
 def post_json(url, payload, timeout=None):
     """
     JSONをPOSTする。(ok, 詳細)。
@@ -145,7 +161,7 @@ def post_json(url, payload, timeout=None):
         headers={"Content-Type": "application/json; charset=utf-8",
                  "User-Agent": USER_AGENT})
     try:
-        with urllib.request.urlopen(req, timeout=timeout or TIMEOUT_SEC) as r:
+        with _opener().open(req, timeout=timeout or TIMEOUT_SEC) as r:
             return True, f"HTTP {r.status}"
     except urllib.error.HTTPError as e:
         return False, f"HTTP {e.code}"

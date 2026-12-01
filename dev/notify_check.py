@@ -256,7 +256,79 @@ r = cl.post("/api/notify/delete", data={"id": str(row["id"])}).get_json()
 check("削除できる", r.get("ok"), str(r))
 
 # ---------------------------------------------------------------------
-print("\n== [7] 取り込みからの通し ==")
+print("\n== [7] 取得用プロキシを通さない ==")
+
+# worker には X の取得を専用回線から出すための HTTP_PROXY が入っている。
+# n8n は身内の宛先なので通す理由が無く、通すと **LAN内のn8nに届かない**。
+# NO_PROXY は localhost と 127.0.0.1 しか見ていないので、そこには頼れない。
+#
+# **127.0.0.1 では試せない。** urllib はループバック宛てなら元々
+# プロキシを迂回するので、直っていなくても通ってしまう（最初それで
+# 素通りする検査を書いた）。LAN内のn8nと同じ条件にするため、
+# ループバックでないアドレスに立てて試す。
+import http.server                                       # noqa: E402
+import socket                                            # noqa: E402
+import threading                                         # noqa: E402
+import urllib.request as _u                              # noqa: E402
+
+_s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+_s.connect(("10.255.255.255", 1))
+LAN_IP = _s.getsockname()[0]
+_s.close()
+check("試す宛先はループバックではない",
+      not _u.proxy_bypass(LAN_IP), f"{LAN_IP} は元から迂回される")
+
+received = []
+
+
+class _Catch(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        received.append(self.path)
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+    def log_message(self, *a):
+        pass
+
+
+srv = http.server.HTTPServer((LAN_IP, 0), _Catch)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+port = srv.server_address[1]
+
+# ありもしないプロキシを指しておく。通してしまえば必ず失敗する
+os.environ["HTTP_PROXY"] = "http://127.0.0.1:9"
+os.environ["http_proxy"] = "http://127.0.0.1:9"
+try:
+    ok, detail = notify.post_json(f"http://{LAN_IP}:{port}/webhook/x",
+                                  {"message": "test"}, timeout=5)
+    check("**取得用プロキシを通さずに直接届く**", ok and received,
+          f"{ok} {detail}")
+finally:
+    os.environ.pop("HTTP_PROXY", None)
+    os.environ.pop("http_proxy", None)
+
+# 指定したときだけ通す（出口を分けたい人のための逃げ道）
+os.environ["NOTIFY_PROXY"] = "http://127.0.0.1:9"
+try:
+    proxies = {}
+    for h in notify._opener().handlers:
+        if isinstance(h, _u.ProxyHandler):
+            proxies = h.proxies
+    check("NOTIFY_PROXY を書けばそれを使う",
+          proxies.get("http") == "http://127.0.0.1:9", str(proxies))
+finally:
+    os.environ.pop("NOTIFY_PROXY", None)
+
+proxies = {}
+for h in notify._opener().handlers:
+    if isinstance(h, _u.ProxyHandler):
+        proxies = h.proxies
+check("既定ではプロキシを持たない", proxies == {}, str(proxies))
+srv.shutdown()
+
+# ---------------------------------------------------------------------
+print("\n== [8] 取り込みからの通し ==")
 
 # save_tweets が「本当に新しかったものだけ」を返すか。
 # ここが緩むと、いいね数が動くたびに同じ投稿で鳴る。
