@@ -105,16 +105,16 @@
     {% endif %}
 
     <div class="tweet-footer">
-        <span class="stat">♥ {{ t.like_count }}</span>
-        <span class="stat">🔁 {{ t.retweet_count }}</span>
-        <span class="stat">💬 {{ t.reply_count }}</span>
+        <span class="stat" title="いいね"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M12 20s-7-4.5-7-9.5A3.5 3.5 0 0 1 12 8a3.5 3.5 0 0 1 7 2.5c0 5-7 9.5-7 9.5z"/></svg>{{ t.like_count }}</span>
+        <span class="stat" title="リポスト"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M4 9V7a2 2 0 0 1 2-2h11"/><path d="m14 2 3 3-3 3"/><path d="M20 15v2a2 2 0 0 1-2 2H7"/><path d="m10 22-3-3 3-3"/></svg>{{ t.retweet_count }}</span>
+        <span class="stat" title="返信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M21 11.5a7.5 7.5 0 0 1-10.9 6.7L4 20l1.8-5.3A7.5 7.5 0 1 1 21 11.5z"/></svg>{{ t.reply_count }}</span>
         <div class="footer-right">
             {# IGもブックマークできる。画像はX-Ray側にコピーするので
                ig-ray のキャッシュが消えても残る。 #}
             {% if show_bookmark %}
             <button class="bm-btn {% if t.is_bookmarked %}marked{% endif %}"
                     data-tid="{{ t.tweet_id }}" onclick="toggleBookmark(this)"
-                    title="ブックマーク">{% if t.is_bookmarked %}★{% else %}☆{% endif %}</button>
+                    title="ブックマーク"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg></button>
             {% endif %}
             {% if t.display_imgs %}
             <button class="dl-btn" data-imgs="{{ t.media_b64 }}" data-handle="{{ t.screen_name }}"
@@ -185,9 +185,9 @@
     </div>
     {% endif %}
     <div class="tweet-footer">
-        <span class="stat">♥ {{ r.like_count }}</span>
-        <span class="stat">🔁 {{ r.retweet_count }}</span>
-        <span class="stat">💬 {{ r.reply_count }}</span>
+        <span class="stat" title="いいね"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M12 20s-7-4.5-7-9.5A3.5 3.5 0 0 1 12 8a3.5 3.5 0 0 1 7 2.5c0 5-7 9.5-7 9.5z"/></svg>{{ r.like_count }}</span>
+        <span class="stat" title="リポスト"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M4 9V7a2 2 0 0 1 2-2h11"/><path d="m14 2 3 3-3 3"/><path d="M20 15v2a2 2 0 0 1-2 2H7"/><path d="m10 22-3-3 3-3"/></svg>{{ r.retweet_count }}</span>
+        <span class="stat" title="返信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M21 11.5a7.5 7.5 0 0 1-10.9 6.7L4 20l1.8-5.3A7.5 7.5 0 1 1 21 11.5z"/></svg>{{ r.reply_count }}</span>
         <div class="footer-right">
             {% if r.display_imgs %}
             <button class="dl-btn" data-imgs="{{ r.media_b64 }}" data-handle="{{ r.screen_name }}"

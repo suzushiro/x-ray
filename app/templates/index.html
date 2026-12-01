@@ -16,9 +16,11 @@
 <body>
 {% from '_macros.html' import tweet_card with context %}
 
+{% set src_base = '/?category=' ~ current_category %}
+{% set active_page = 'home' %}
 <header>
     <div class="header-left">
-        <h1>X-Ray<span class="alpha">(β)</span><span class="version">v{{ app_version }}</span></h1>
+        <h1>タイムライン</h1>
         <div class="meta">
             全{{ total_count }}件
             {% if last_run_jst %} ・ 最終更新: {{ last_run_jst }}{% endif %}
@@ -86,11 +88,10 @@
     <a href="/manage" class="manage-btn" aria-label="管理" title="管理">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </a>
+    {% include '_src_select.html' %}
     <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
 </header>
 
-{% set src_base = '/?category=' ~ current_category %}
-{% set active_page = 'home' %}
 {% include '_nav.html' %}
 
 <nav class="tabs">
@@ -102,6 +103,7 @@
     {% endfor %}
 </nav>
 
+<div class="with-rail">
 <main id="feed">
     {% if tweets %}
         {% for t in tweets %}{{ tweet_card(t) }}{% endfor %}
@@ -112,7 +114,8 @@
     <div class="infinite-status" id="infinite-status"></div>
 </main>
 
-<a href="/status" class="status-link">⚙ 状態確認</a>
+{% include '_status_rail.html' %}
+</div>
 
 {% include '_scripts.html' %}
 </body>

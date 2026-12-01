@@ -91,13 +91,15 @@ for path, needle, label in checks:
     if not hit:
         fails.append((path, f"missing {needle}"))
 
-# バージョン表記。h1に出ていないと「どの版が動いているか」が画面から分からなくなる。
+# バージョン表記。画面に出ていないと「どの版が動いているか」が分からなくなる。
+# v64 で置き場所を見出しから左レールの足元へ移した（見出しは画面名になった）。
+# **どこに出すかではなく、出ていることを見る。**
 import re as _re
 _h = client.get("/").get_data(as_text=True)
-_m = _re.search(r"<h1>X-Ray.*?</h1>", _h, _re.S)
-_ok = bool(_m) and bool(_re.search(r"v\d", _m.group(0)))
-print(f"{'OK ' if _ok else 'NG '} h1にバージョンが出る: "
-      f"{_m.group(0) if _m else 'h1が見つからない'}")
+_m = _re.search(r'<nav class="xnav"[^>]*data-version="([^"]*)"', _h)
+_ok = bool(_m) and bool(_re.search(r"v\d", _m.group(1)))
+print(f"{'OK ' if _ok else 'NG '} 画面にバージョンが出る: "
+      f"{_m.group(1) if _m else 'data-versionが見つからない'}")
 if not _ok:
     fails.append(("/", "missing version in h1"))
 

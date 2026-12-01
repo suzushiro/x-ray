@@ -248,12 +248,15 @@ check("IG だけに絞れる",
 # 文字列 "src-select" は _style.html のCSSにも出るので、
 # クラス名だけを探すとCSSに当たって必ず通ってしまう。要素ごと数える。
 _SEL = '<select class="src-select"'
-check("ナビに切り替えのプルダウンが出る", _hig.count(_SEL) == 1,
+check("切り替えのプルダウンが1つ出る", _hig.count(_SEL) == 1,
       str(_hig.count(_SEL)))
+# 改行や字下げを当てにしない。v64でこの塊をヘッダーへ移したとき、
+# 字下げが変わっただけで落ちた。option の中身を見る。
+import re as _re2
+_opt = _re2.search(r"<option[^>]*source=ig\"[^>]*>", _hig)
 check("選択中が selected になる",
-      'source=ig"\n                    selected' in _hig
-      or 'source=ig" selected' in _hig.replace("\n", " ").replace("  ", " "),
-      "selected位置")
+      bool(_opt) and "selected" in _opt.group(0),
+      _opt.group(0) if _opt else "optionが見つからない")
 check("遷移先URLがoptionに入っている", 'value="/?category=all&source=x"' in _hig)
 # 出自の概念が無い画面には出さない
 for _p in ("/bookmarks", "/search", "/storage", "/status"):

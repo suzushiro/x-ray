@@ -1,0 +1,81 @@
+{# 右のカラム（稼働状態）。Xの右メニューと同じ置き方。
+
+   数字は `health.panel()` から来る。**1つでも数えられなければ
+   その項目だけ出さない**（None が来る）。ここで止めると、取得は
+   無事なのにトップが落ちる。
+
+   内訳の重い計算（画像の実容量など）はストレージ画面に任せて、
+   ここは一瞬で出るものだけ置く。 #}
+<aside class="status-rail" aria-label="稼働状態">
+
+    {% if panel %}
+    <section class="sr-card">
+        <h2 class="sr-title">アーカイブ</h2>
+        {% if panel.posts is not none %}
+        <div class="sr-stat">
+            <span class="sr-label">保存済み投稿</span>
+            <b class="sr-num">{{ "{:,}".format(panel.posts) }}</b>
+            {% if panel.posts_today %}
+            <span class="sr-delta">+{{ "{:,}".format(panel.posts_today) }} 今日</span>
+            {% endif %}
+        </div>
+        {% endif %}
+        {% if panel.with_media is not none %}
+        <div class="sr-stat">
+            <span class="sr-label">画像つき投稿</span>
+            <b class="sr-num">{{ "{:,}".format(panel.with_media) }}</b>
+            {% if panel.media_today %}
+            <span class="sr-delta">+{{ "{:,}".format(panel.media_today) }} 今日</span>
+            {% endif %}
+        </div>
+        {% endif %}
+        <div class="sr-foot">
+            {% if panel.accounts is not none %}監視 {{ panel.accounts }}件{% endif %}
+            {% if panel.bookmarks %}・ブックマーク {{ panel.bookmarks }}件{% endif %}
+        </div>
+    </section>
+    {% endif %}
+
+    <section class="sr-card">
+        <h2 class="sr-title">取得</h2>
+        <div class="sr-stat">
+            <span class="sr-label">最終巡回</span>
+            <b class="sr-num sr-num-sm">{{ last_run_jst[11:16] if last_run_jst else '—' }}</b>
+            {% if last_run_jst %}
+            <span class="sr-delta">{{ last_run_jst[:10] }}</span>
+            {% endif %}
+        </div>
+        {% if panel and panel.recent %}
+        <div class="sr-line">
+            <span class="sr-dot {{ 'bad' if panel.recent.error_count else 'ok' }}"></span>
+            直近1時間 成功 {{ panel.recent.ok_count }}
+            {%- if panel.recent.error_count %} ・失敗 {{ panel.recent.error_count }}{% endif %}
+        </div>
+        {% endif %}
+        {% if panel and panel.pool %}
+        {# クッキー切れの垢は twscrape 0.21.1 から休止扱いになり、
+           黙って減る。ここに出さないと気づけない。 #}
+        <div class="sr-line">
+            <span class="sr-dot {{ 'bad' if panel.pool.dead else 'ok' }}"></span>
+            使える垢 {{ panel.pool.live }} / {{ panel.pool.total }}
+            {%- if panel.pool.dead %}（{{ panel.pool.dead }}件 休止中）{% endif %}
+        </div>
+        {% if panel.pool.dead %}
+        <div class="sr-note">クッキーを入れ直すと戻ります</div>
+        {% endif %}
+        {% endif %}
+        <a href="/status" class="sr-more">状態の詳細 →</a>
+    </section>
+
+    {% if panel and panel.disk %}
+    <section class="sr-card">
+        <h2 class="sr-title">ディスク</h2>
+        <div class="sr-stat">
+            <b class="sr-num sr-num-sm">{{ (panel.disk.free / 1073741824) | round(1) }} GB</b>
+            <span class="sr-delta">空き / 全{{ (panel.disk.total / 1073741824) | round(0) | int }} GB</span>
+        </div>
+        <div class="disk-bar"><div class="fill" style="width: {{ panel.disk.pct }}%"></div></div>
+        <a href="/storage" class="sr-more">内訳と掃除 →</a>
+    </section>
+    {% endif %}
+</aside>

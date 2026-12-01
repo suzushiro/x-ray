@@ -167,8 +167,8 @@ async function toggleBookmark(btn) {
         const res = await fetch('/api/bookmark/toggle', { method: 'POST', body: fd });
         const data = await res.json();
         if (data.ok) {
-            btn.classList.toggle('marked', data.bookmarked);
-            btn.textContent = data.bookmarked ? '★' : '☆';
+            // 中身はSVGなので触らない。点灯は .marked のCSSで出す
+            btn.classList.toggle('marked', !!data.bookmarked);
         }
     } catch (e) { console.error(e); }
 }
@@ -192,6 +192,55 @@ function adjustStickyTops() {
 }
 adjustStickyTops();
 window.addEventListener('resize', adjustStickyTops);
+// ===== ギャラリーの段組み（Pinterest式） =====
+//
+// 画像の縦横比を保ったまま詰めるために、1行4pxのグリッドを
+// 画像の高さぶんだけ span させる。`columns` を使わないのは、
+// 追記のたびに既出の画像が別の列へ飛ぶため。
+(function () {
+    const ROW = 4;          // grid-auto-rows と合わせる
+    const GAP = 14;         // .gallery-item の下余白と合わせる
+
+    function sizeOne(item) {
+        const img = item.querySelector('img');
+        // 読み込み前は高さが0。`load` で呼び直す
+        if (!img || !img.complete || !img.naturalHeight) return false;
+        const h = img.getBoundingClientRect().height;
+        if (!h) return false;
+        item.style.setProperty('--span', 'span ' + Math.ceil((h + GAP) / ROW));
+        item.classList.add('sized');
+        return true;
+    }
+
+    function sizeAll(root) {
+        (root || document).querySelectorAll('.gallery-item').forEach((item) => {
+            if (sizeOne(item)) return;
+            const img = item.querySelector('img');
+            if (!img || img.dataset.szBound) return;
+            img.dataset.szBound = '1';
+            // 読めなかった画像も詰める。空の縦長が残り続けるのを防ぐ
+            img.addEventListener('load', () => sizeOne(item), { once: true });
+            img.addEventListener('error', () => {
+                item.style.setProperty('--span', 'span ' + Math.ceil((160 + GAP) / ROW));
+                item.classList.add('sized');
+            }, { once: true });
+        });
+    }
+
+    if (!document.querySelector('.gallery-grid')) return;
+
+    sizeAll();
+    // 列幅が変わると画像の高さも変わるので測り直す
+    let t = null;
+    window.addEventListener('resize', () => {
+        clearTimeout(t);
+        t = setTimeout(() => {
+            document.querySelectorAll('.gallery-item').forEach((i) => sizeOne(i));
+        }, 150);
+    });
+    document.addEventListener('xray:appended', (e) => sizeAll(e.detail.container));
+})();
+
 </script>
 
 <script>
@@ -241,6 +290,11 @@ window.addEventListener('resize', adjustStickyTops);
                 if (st) st.textContent = 'すべて読み込みました';
             }
             if (st && !done) st.textContent = '';
+
+            // 追記したことを知らせる。ギャラリーの段組みは
+            // 新しい画像の高さを測り直す必要がある。
+            document.dispatchEvent(new CustomEvent('xray:appended',
+                { detail: { container } }));
         } catch (e) {
             if (st) st.textContent = '読み込みに失敗しました（スクロールで再試行）';
             console.error('infinite scroll:', e);

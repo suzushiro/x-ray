@@ -7,6 +7,10 @@
 """
 
 import os
+import shutil
+import sqlite3
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 JST = timezone(timedelta(hours=9))
@@ -67,3 +71,112 @@ def check_stale(conn):
         # 代用のときは「ログが刈られるほど長く止まっている」の合図でもある。
         "basis": basis,
     }
+
+
+# ---------------------------------------------------------------------------
+# 右カラムに出す稼働状態
+# ---------------------------------------------------------------------------
+#
+# **数え直しは高い。** 実寸（23万件）で測ると、画像つきの件数と
+# 今日ぶんの件数がそれぞれ 20ms ほどかかる。トップはいちばん開く画面なので、
+# 毎回たし算し直すと体感に出る。
+#
+# この欄は「だいたい今どうなっているか」が分かればよく、1秒ごとの正確さは
+# 要らない（取得そのものが15分おき）。なので60秒だけ結果を使い回す。
+_PANEL_TTL_SEC = 60.0
+_panel_cache = {"at": 0.0, "data": None, "key": None}
+_panel_lock = threading.Lock()
+
+
+def _pool_accounts(pool_path):
+    """
+    twscrape のアカウント表から、使える枚数を数える。
+
+    0.21.1 から、クッキーが通らない垢は再試行されず休止になる。
+    黙って減るので画面に出す。表が無い・読めないときは None
+    （「0枚」と出すと、止まっていないのに止まって見える）。
+    """
+    if not pool_path or not os.path.exists(pool_path):
+        return None
+    try:
+        conn = sqlite3.connect(f"file:{pool_path}?mode=ro", uri=True, timeout=1.0)
+        try:
+            rows = conn.execute(
+                "SELECT COALESCE(active, 0) AS a, COUNT(*) AS n"
+                " FROM accounts GROUP BY a").fetchall()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return None
+    live = sum(n for a, n in rows if a)
+    total = sum(n for _, n in rows)
+    return {"live": live, "total": total, "dead": total - live}
+
+
+def panel(conn, db_path=None, pool_path=None, recent=None):
+    """
+    右カラムに出す数字をまとめて返す。
+
+    **1つでも欠けたら全部出ない、にはしない。** 画面の飾りなので、
+    数えられなかった項目だけ None にして残りを出す。ここで例外を
+    投げると、取得は無事なのにトップが500になる。
+    """
+    now = time.time()
+    # **鍵に引数を入れる。** 入れないと、別のDBやプールを指して呼んでも
+    # 前の呼び出しの数字が返る（検査で実際に取り違えた）。
+    key = (id(conn), db_path, pool_path)
+    with _panel_lock:
+        if (_panel_cache["key"] == key and _panel_cache["data"] is not None
+                and now - _panel_cache["at"] < _PANEL_TTL_SEC):
+            # 直近1時間だけは毎回の値。ここは使い回さない
+            return dict(_panel_cache["data"], recent=dict(recent) if recent else None)
+
+    def one(sql, args=()):
+        try:
+            row = conn.execute(sql, args).fetchone()
+            return row[0] if row else None
+        except sqlite3.Error:
+            return None
+
+    # 「今日」は日本時間の今日。UTCで切ると朝9時まで前日ぶんになる。
+    #
+    # **両辺を datetime() で揃える。** 保存は "2026-11-30T15:10:00+00:00"、
+    # datetime() が返すのは "2026-11-30 15:00:00"。文字列のまま比べると
+    # 10文字目で 'T'(0x54) > ' '(0x20) になり、同じ日の行が全部
+    # 「今日」に入ってしまう（v64で実際に踏んだ）。
+    jst_today = "datetime('now', '+9 hours', 'start of day', '-9 hours')"
+    fetched = "datetime(fetched_at)"
+
+    data = {
+        "posts": one("SELECT COUNT(*) FROM tweets"),
+        "posts_today": one(f"SELECT COUNT(*) FROM tweets WHERE {fetched} >= {jst_today}"),
+        "with_media": one("SELECT COUNT(*) FROM tweets"
+                          " WHERE media_json IS NOT NULL AND media_json != '[]'"),
+        "media_today": one(
+            "SELECT COUNT(*) FROM tweets WHERE media_json IS NOT NULL"
+            f" AND media_json != '[]' AND {fetched} >= {jst_today}"),
+        "bookmarks": one("SELECT COUNT(*) FROM bookmarks"),
+        "accounts": one("SELECT COUNT(*) FROM accounts"),
+        "pool": _pool_accounts(pool_path),
+        "disk": None,
+    }
+
+    # 空き容量は一瞬で分かる（中身の内訳は重いのでストレージ画面に任せる）
+    try:
+        du = shutil.disk_usage(os.path.dirname(db_path or ".") or "/")
+        data["disk"] = {
+            "total": du.total, "free": du.free, "used": du.used,
+            "pct": round(du.used / du.total * 100) if du.total else 0,
+        }
+    except OSError:
+        pass
+
+    with _panel_lock:
+        _panel_cache.update({"at": now, "data": data, "key": key})
+    return dict(data, recent=dict(recent) if recent else None)
+
+
+def panel_expire():
+    """検査用。次の呼び出しで数え直させる。"""
+    with _panel_lock:
+        _panel_cache.update({"at": 0.0, "data": None, "key": None})

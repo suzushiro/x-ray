@@ -23,42 +23,48 @@
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
-    --c-bg: #f6f7f9;
-    --c-surface: #ffffff;
-    --c-surface-2: #eceef2;
-    --c-line: #e3e6ea;
-    --c-ink: #14171a;
-    --c-dim: #5b6572;
-    --c-accent: #1d4ed8;
-    --c-accent-soft: #e7ecfb;
-    --c-accent-ink: #1538a8;
-    /* アクセント色の上に乗せる文字。ダークではアクセントが明るくなるので、
-       白のままだと読めない（コントラスト 2.5:1）。 */
-    --c-on-accent: #ffffff;
-    --c-ok: #047857;
-    --c-warn: #b45309;
-    --c-danger: #dc2626;
-    --c-shadow: 0 1px 2px rgb(16 24 40 / 0.04), 0 1px 3px rgb(16 24 40 / 0.06);
-    --video-overlay: rgb(0 0 0 / 0.35);
+    /* アイボリー地・極細の罫線・ほぼ無彩色。
+       色で目立たせるのではなく、余白と罫線で区切る。 */
+    --c-bg: #f1efe8;
+    --c-surface: #f6f4ee;
+    --c-surface-2: #e8e5db;
+    --c-line: #ddd9cc;
+    --c-ink: #1c1b17;
+    --c-dim: #6b675e;
+    /* 強調は色ではなく濃さ。押せるものは地と同じ墨色で塗る */
+    --c-accent: #1c1b17;
+    --c-accent-soft: #e4e0d3;
+    --c-accent-ink: #1c1b17;
+    --c-on-accent: #f6f4ee;
+    /* 唯一の色。通知と異常にだけ使う */
+    --c-alert: #d6492b;
+    --c-ok: #3f6b4a;
+    --c-warn: #8a6118;
+    --c-danger: #b23a22;
+    --c-shadow: none;
+    --video-overlay: rgb(28 27 23 / 0.35);
     color-scheme: light;
 }
 
 [data-theme="dark"] {
-    --c-bg: #0f1115;
-    --c-surface: #171a21;
-    --c-surface-2: #1e222b;
-    --c-line: #272c36;
-    --c-ink: #e7e9ea;
-    --c-dim: #98a2b0;
-    --c-accent: #60a5fa;
-    --c-accent-soft: #17273f;
-    --c-accent-ink: #9cc7fb;
-    --c-on-accent: #0b1220;
-    --c-ok: #34d399;
-    --c-warn: #fbbf24;
-    --c-danger: #f87171;
-    --c-shadow: 0 1px 2px rgb(0 0 0 / 0.3);
-    --video-overlay: rgb(0 0 0 / 0.45);
+    /* 同じ考え方のまま、地を温かみのある暗色に。
+       青寄りの黒にすると、アイボリーの明るい面と別物の見た目になる。 */
+    --c-bg: #14130f;
+    --c-surface: #1b1a15;
+    --c-surface-2: #272520;
+    --c-line: #302d25;
+    --c-ink: #ece8dd;
+    --c-dim: #938d80;
+    --c-accent: #ece8dd;
+    --c-accent-soft: #2b2822;
+    --c-accent-ink: #ece8dd;
+    --c-on-accent: #14130f;
+    --c-alert: #f0775f;
+    --c-ok: #7fc08f;
+    --c-warn: #d8a543;
+    --c-danger: #f0775f;
+    --c-shadow: none;
+    --video-overlay: rgb(0 0 0 / 0.5);
     color-scheme: dark;
 }
 
@@ -73,16 +79,18 @@
     --color-accent-soft: var(--c-accent-soft);
     --color-accent-ink: var(--c-accent-ink);
     --color-on-accent: var(--c-on-accent);
+    --color-alert: var(--c-alert);
     --color-ok: var(--c-ok);
     --color-warn: var(--c-warn);
     --color-danger: var(--c-danger);
 
     --font-sans: Inter, -apple-system, "Hiragino Sans", "Yu Gothic",
         "Noto Sans JP", sans-serif;
-    --font-mono: "SFMono-Regular", ui-monospace, Menlo, monospace;
+    --font-mono: ui-monospace, "SFMono-Regular", Menlo, "DejaVu Sans Mono", monospace;
 
     /* 左サイドバーの幅。本文側の余白と揃える必要があるので変数で持つ */
-    --spacing-rail: 232px;
+    /* アイコンだけの細いレール。文字は入れない */
+    --spacing-rail: 84px;
     --radius-card: 14px;
 }
 
@@ -122,56 +130,84 @@
 
 @layer components {
 
-    /* ===== 左サイドバー（旧: 横並びナビ） =====
-       `.xnav` のまま。印をつけ直すとJS・テストが掴めなくなる。 */
+    /* ===== 左のアイコンレール =====
+       クラス名は `.xnav` のまま。印を変えるとJS・テストが掴めなくなる。
+       文字は置かず、アイコンだけ。どの画面かは地の色で示す。 */
     .xnav {
-        @apply fixed left-0 top-0 bottom-0 z-20 flex flex-col gap-0.5
-               overflow-y-auto border-r p-3;
+        @apply fixed left-0 top-0 bottom-0 z-20 flex flex-col items-center gap-1
+               overflow-y-auto border-r py-4;
         width: var(--spacing-rail);
         background: var(--c-bg);
         border-color: var(--c-line);
-        scrollbar-width: thin;
+        scrollbar-width: none;
+    }
+    .xnav::-webkit-scrollbar { display: none; }
+    .xnav::before {
+        content: "X-RAY";
+        @apply mb-5 text-[11px] font-bold;
+        font-family: var(--font-mono);
+        letter-spacing: .14em;
+        color: var(--c-ink);
+    }
+    /* 版はレールの足元に小さく。B150 の BETA と同じ置き方 */
+    .xnav::after {
+        content: attr(data-version);
+        @apply mt-auto pt-5 text-[10px];
+        font-family: var(--font-mono);
+        letter-spacing: .12em;
+        color: var(--c-dim);
     }
     .xnav a {
-        @apply flex min-h-11 shrink-0 items-center gap-2.5 rounded-[10px]
-               px-3 text-sm font-medium no-underline;
+        @apply flex size-11 shrink-0 items-center justify-center rounded-xl
+               text-[17px] leading-none no-underline;
         color: var(--c-dim);
         transition: background .12s, color .12s;
     }
     .xnav a:hover { background: var(--c-surface-2); color: var(--c-ink); }
-    .xnav a.active {
-        background: var(--c-accent-soft);
-        color: var(--c-accent-ink);
-        @apply font-semibold;
-    }
+    .xnav a.active { background: var(--c-accent-soft); color: var(--c-ink); }
+    /* アイコンの下に出す小さなラベル。絵文字だけだと意味が取りづらい */
+    .xnav a span { @apply hidden; }
 
-    /* 出自の切り替え。サイドバーの中なので幅いっぱいに伸ばす */
-    .nav-src { @apply flex items-center gap-1.5 px-1 py-1.5; }
+    /* 出自の切り替えはレールに入らないので、ヘッダーへ移した */
+    .nav-src { @apply flex items-center gap-1.5; }
     .src-select {
-        @apply min-h-10 flex-1 rounded-[10px] border px-2.5 text-[13px];
+        @apply min-h-9 rounded-full border px-3 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
         border-color: var(--c-line);
         background: var(--c-surface);
         color: var(--c-ink);
         cursor: pointer;
     }
     .src-select:hover { background: var(--c-surface-2); }
-    .src-warn { @apply text-xs; color: var(--c-danger); }
+    .src-warn { @apply text-xs; color: var(--c-alert); }
 
-    /* ===== ヘッダー ===== */
+    /* ===== ヘッダー =====
+       見出しは大きく、説明は小さく。線は下の1本だけ。 */
     header {
-        @apply sticky top-0 z-10 flex items-center gap-3 border-b px-6 py-3.5;
+        @apply sticky top-0 z-10 flex flex-wrap items-start gap-3 border-b px-8 pb-4 pt-6;
         background: color-mix(in srgb, var(--c-bg) 96%, transparent);
         backdrop-filter: blur(8px);
         border-color: var(--c-line);
     }
     .header-left { @apply min-w-0 flex-1; }
-    header h1 { @apply text-[19px] font-bold tracking-tight; }
-    .alpha { @apply ml-1 align-middle text-xs font-normal; color: var(--c-dim); }
-    .version {
-        @apply ml-1.5 align-middle text-[10px] font-normal tabular-nums opacity-70;
+    header h1 {
+        @apply text-[26px] font-semibold;
+        letter-spacing: -.02em;
+        line-height: 1.2;
+    }
+    .alpha, .version {
+        @apply ml-1.5 align-middle text-[10px] font-normal uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .1em;
         color: var(--c-dim);
     }
-    .meta { @apply text-xs; color: var(--c-dim); }
+    .meta {
+        @apply mt-1.5 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .07em;
+        color: var(--c-dim);
+    }
 
     .github-btn, .manage-btn {
         @apply flex size-9 shrink-0 items-center justify-center rounded-full;
@@ -182,73 +218,153 @@
         background: var(--c-surface-2); color: var(--c-ink);
     }
     .theme-btn {
-        @apply flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5
-               rounded-full border px-3 text-[13px];
+        @apply flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full
+               border px-3.5 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
         background: var(--c-surface);
         border-color: var(--c-line);
-        color: var(--c-dim);
+        color: var(--c-ink);
         transition: background .15s;
     }
-    .theme-btn:hover { background: var(--c-surface-2); color: var(--c-ink); }
+    .theme-btn:hover { background: var(--c-surface-2); }
 
-    /* 取得できていない等の警告 */
+    /* 取得できていない等の警告。唯一、色で言う場所 */
     .health {
-        @apply mt-1 inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-[11px];
+        @apply mt-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px];
+        font-family: var(--font-mono);
+        letter-spacing: .04em;
     }
     .health-ok { background: color-mix(in srgb, var(--c-ok) 14%, transparent);
                  color: var(--c-ok); }
-    .health-warn { background: color-mix(in srgb, var(--c-warn) 14%, transparent);
+    .health-warn { background: color-mix(in srgb, var(--c-warn) 16%, transparent);
                    color: var(--c-warn); }
     .health-error {
-        @apply font-semibold text-white;
-        background: #dc2626;
+        @apply font-semibold;
+        background: color-mix(in srgb, var(--c-alert) 16%, transparent);
+        color: var(--c-alert);
     }
     .health-account { @apply font-semibold; }
     .health-link { @apply underline; color: inherit; }
 
-    /* ===== カテゴリタブ ===== */
+    /* ===== カテゴリタブ =====
+       丸い錠剤をやめて下線に。数が多いので横スクロールは残す。 */
     .tabs {
-        @apply sticky z-[9] flex gap-1.5 overflow-x-auto border-b px-6 py-2.5;
+        @apply sticky z-[9] flex gap-6 overflow-x-auto border-b px-8;
         top: 0;
-        /* **全幅にする。** 中央寄せの箱にすると、下の画像が帯の左右から
-           はみ出して見え、sticky で重なったときに切れて見える。 */
         background: var(--c-bg);
         border-color: var(--c-line);
         scrollbar-width: none;
     }
     .tabs::-webkit-scrollbar { display: none; }
     .tab {
-        @apply inline-flex min-h-8 shrink-0 items-center gap-1 whitespace-nowrap
-               rounded-full border px-3 text-xs font-semibold no-underline;
-        background: var(--c-surface);
-        border-color: var(--c-line);
+        @apply inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap
+               border-b-2 border-transparent text-[13px] no-underline;
         color: var(--c-dim);
-        transition: background .1s;
+        transition: color .12s, border-color .12s;
     }
-    .tab:hover { background: var(--c-surface-2); color: var(--c-ink); }
+    .tab:hover { color: var(--c-ink); }
     .tab.active {
-        background: var(--c-accent-soft);
-        border-color: var(--c-accent);
-        color: var(--c-accent-ink);
+        @apply font-semibold;
+        border-bottom-color: var(--c-ink);
+        color: var(--c-ink);
     }
-    .tab .badge { @apply text-[11px] tabular-nums opacity-65; }
+    .tab .badge {
+        @apply bg-transparent p-0 text-[11px] tabular-nums;
+        font-family: var(--font-mono);
+        color: var(--c-dim);
+    }
 
     /* ===== 本文の列 ===== */
-    /* タイムラインとギャラリーは画面幅いっぱいに使う。
-   読み幅で止めると、横に広い画面で左右が大きく余る。 */
-    main { @apply px-6 pb-16; }
+    /* 本文は読み幅で止める。横に伸ばすと1行が長くなりすぎる。
+   余った右側は稼働状態のカラムに使う（`.with-rail`）。
+   ギャラリーだけは別で、画面幅いっぱいに敷き詰める。 */
+    main { @apply mx-auto max-w-[680px] px-6 pb-16; }
+
+    /* ===== 本文 ＋ 右の稼働状態 =====
+       Xの右メニューと同じ置き方。横幅が足りない画面では消す
+       （本文を削ってまで出すものではない）。 */
+    .with-rail {
+        @apply mx-auto flex items-start justify-center gap-7 px-6;
+        max-width: 1120px;
+    }
+    .with-rail main { @apply mx-0 max-w-[680px] flex-1 px-0; min-width: 0; }
+
+    .status-rail {
+        @apply sticky flex w-[300px] shrink-0 flex-col gap-3.5 pt-4;
+        top: 84px;
+    }
+    .sr-card {
+        @apply rounded-xl border px-4 py-4;
+        background: var(--c-surface);
+        border-color: var(--c-line);
+    }
+    .sr-title {
+        @apply mb-3 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .1em;
+        color: var(--c-dim);
+    }
+    .sr-stat { @apply mb-3 flex flex-wrap items-baseline gap-x-2; }
+    .sr-stat:last-of-type { @apply mb-0; }
+    .sr-label {
+        @apply w-full text-[10px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        color: var(--c-dim);
+    }
+    .sr-num {
+        @apply text-[22px] font-semibold tabular-nums;
+        letter-spacing: -.02em;
+    }
+    .sr-num-sm { @apply text-[18px]; }
+    .sr-delta {
+        @apply text-[11px] tabular-nums;
+        font-family: var(--font-mono);
+        color: var(--c-dim);
+    }
+    .sr-line {
+        @apply mt-2.5 flex items-center gap-2 text-[12px];
+        color: var(--c-ink);
+    }
+    .sr-dot { @apply size-1.5 shrink-0 rounded-full; background: var(--c-ok); }
+    .sr-dot.bad { background: var(--c-alert); }
+    .sr-note {
+        @apply mt-1 pl-3.5 text-[11px];
+        color: var(--c-dim);
+    }
+    .sr-foot {
+        @apply mt-3 border-t pt-2.5 text-[11px];
+        font-family: var(--font-mono);
+        border-color: var(--c-line);
+        color: var(--c-dim);
+    }
+    .sr-more {
+        @apply mt-3 inline-block text-[11px] uppercase no-underline;
+        font-family: var(--font-mono);
+        letter-spacing: .07em;
+        color: var(--c-ink);
+    }
+    .sr-more:hover { @apply underline; }
+
+    /* ヘッダーとタブも同じ列幅に収める。全幅のままだと、
+       本文が中央に寄っているのに線だけ端まで伸びて見える。 */
+    body:has(.status-rail) header,
+    body:has(.status-rail) .tabs {
+        @apply mx-auto w-full;
+        max-width: 1120px;
+    }
 
     /* ===== 投稿カード =====
        A案: 1件ずつ独立したカード。下線で区切る旧版より、
        画像の多い投稿が続いても切れ目が分かる。 */
     .tweet {
-        @apply mt-3.5 rounded-[14px] border px-4.5 py-4;
+        @apply mt-4 rounded-xl border px-6 py-5;
         background: var(--c-surface);
         border-color: var(--c-line);
-        box-shadow: var(--c-shadow);
         transition: border-color .12s;
     }
-    .tweet:hover { border-color: color-mix(in srgb, var(--c-dim) 35%, var(--c-line)); }
+    .tweet:hover { border-color: color-mix(in srgb, var(--c-dim) 40%, var(--c-line)); }
 
     /* 自己リプライはぶら下げる */
     .tweet.self-reply { @apply relative mt-1.5 ml-8; }
@@ -259,28 +375,38 @@
     }
 
     /* リポスト。左の帯で区別する */
-    .tweet.is-rt { border-left: 3px solid var(--c-accent); }
+    .tweet.is-rt { border-left: 2px solid var(--c-dim); }
     .rt-header {
-        @apply mb-2 flex items-center gap-1.5 text-xs;
+        @apply mb-2.5 flex items-center gap-1.5 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .06em;
         color: var(--c-dim);
     }
     .rt-header a { @apply no-underline; color: var(--c-dim); }
     .rt-header a:hover { @apply underline; }
 
     .tweet-head { @apply mb-1 flex flex-wrap items-center gap-2; }
-    .tweet-name { @apply text-[15px] font-bold; }
+    .tweet-name { @apply text-[15px] font-semibold; }
     .tweet-handle { @apply text-[13px]; color: var(--c-dim); }
-    .tweet-time { @apply ml-auto text-xs tabular-nums; color: var(--c-dim); }
+    .tweet-time {
+        @apply ml-auto text-[11px] tabular-nums;
+        font-family: var(--font-mono);
+        letter-spacing: .04em;
+        color: var(--c-dim);
+    }
 
     .src-badge {
-        @apply rounded px-1.5 py-0.5 align-middle text-[10px] font-bold leading-none;
-        letter-spacing: .04em;
-        background: var(--c-accent-soft);
-        color: var(--c-accent-ink);
+        @apply rounded-full border px-2 py-0.5 align-middle text-[10px] uppercase leading-none;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        border-color: var(--c-line);
+        background: var(--c-surface-2);
+        color: var(--c-dim);
     }
     .src-ig {
-        @apply text-white;
-        background: linear-gradient(45deg, #f09433, #dc2743, #bc1888);
+        border-color: color-mix(in srgb, var(--c-alert) 45%, transparent);
+        background: transparent;
+        color: var(--c-alert);
     }
 
     .avatar {
@@ -292,27 +418,25 @@
     }
     .avatar img { @apply size-full rounded-full object-cover; }
 
-    .tweet-cats { @apply mb-1.5 flex flex-wrap gap-1; }
+    .tweet-cats { @apply mb-2.5 flex flex-wrap gap-1.5; }
     .cat-pill {
-        @apply rounded-full px-2 py-0.5 text-[10px] font-semibold;
-        background: var(--c-surface-2);
+        @apply rounded-full border px-2.5 py-1 text-[10px] uppercase leading-none;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        border-color: var(--c-line);
         color: var(--c-dim);
     }
 
     .tweet-content {
-        @apply mb-2 text-[15px] leading-relaxed break-words whitespace-pre-wrap;
-        /* カードは全幅でも、文章は読める長さで折り返す。
-           1行が150文字を超えると目が戻る場所を見失う。 */
-        max-width: 78ch;
+        @apply mb-3 text-[15px] leading-[1.75] break-words whitespace-pre-wrap;
     }
 
     /* 画像 */
     .tweet-media {
         @apply mb-2 overflow-hidden rounded-xl border;
         border-color: var(--c-line);
-        /* カードは全幅でも、写真はここで止める。
-           1枚が画面いっぱいになると一覧として見渡せなくなる。 */
-        max-width: 720px;
+        /* 列より広い写真は入らない */
+        max-width: 100%;
     }
     .tweet-media img { @apply block w-full cursor-zoom-in; transition: opacity .1s; }
     .tweet-media img:hover { @apply opacity-90; }
@@ -361,10 +485,11 @@
 
     /* フッター */
     .tweet-footer {
-        @apply flex items-center gap-3.5 text-xs;
+        @apply mt-1 flex items-center gap-4 text-[11px];
+        font-family: var(--font-mono);
         color: var(--c-dim);
     }
-    .stat { @apply flex items-center gap-1 tabular-nums; }
+    .stat { @apply flex items-center gap-1.5 tabular-nums; }
     .footer-right { @apply ml-auto flex items-center gap-2; }
 
     .dl-btn, .bm-btn, .tumblr-btn {
@@ -379,9 +504,11 @@
     .dl-btn:hover { background: var(--c-surface-2); color: var(--c-ink); }
     .dl-btn.done { color: var(--c-ok); border-color: var(--c-ok); }
 
-    .bm-btn { @apply size-8 border-0 text-[15px]; }
-    .bm-btn:hover { background: var(--c-surface-2); color: #f0b400; }
-    .bm-btn.marked { color: #f0b400; }
+    .bm-btn { @apply size-9 border-0; }
+    .bm-btn:hover { background: var(--c-surface-2); color: var(--c-ink); }
+    /* 点いているときだけ塗りつぶす。色は増やさず墨色のまま */
+    .bm-btn.marked { color: var(--c-ink); }
+    .bm-btn.marked svg path { fill: currentColor; }
 
     .tumblr-btn {
         @apply size-8 font-bold;
@@ -391,7 +518,12 @@
     }
     .tumblr-btn:hover { background: #00b8ff; border-color: #00b8ff; color: #0a1620; }
 
-    .tweet-link { @apply text-xs no-underline; color: var(--c-accent); }
+    .tweet-link {
+        @apply text-[11px] uppercase no-underline;
+        font-family: var(--font-mono);
+        letter-spacing: .07em;
+        color: var(--c-ink);
+    }
     .tweet-link:hover { @apply underline; }
 
     .empty { @apply px-5 py-16 text-center; color: var(--c-dim); }
@@ -446,21 +578,43 @@
 
     /* ===== ギャラリー ===== */
     .infinite-sentinel { @apply h-px w-full; }
-    .gallery-grid .infinite-sentinel { grid-column: 1 / -1; }
+    .gallery-grid .infinite-sentinel { grid-column: 1 / -1; grid-row-end: span 1; }
     .infinite-status { @apply min-h-5 p-5 text-center text-[13px]; color: var(--c-dim); }
+    /* ===== ギャラリー（Pinterest式の段組み） =====
+
+       **正方形に切り抜かない。** 写真そのものの縦横比で積む。
+       切り抜くと、縦位置の写真とパノラマが同じ四角になって見分けがつかない。
+
+       CSSの `columns` ではなく **グリッド＋行またぎ** にしてある。
+       `columns` は上から下へ流すので、無限スクロールで後ろに足すたび
+       **既に見ている画像が別の列へ飛ぶ**。グリッドなら並び順は
+       左から右のままで、足しても前の位置が動かない。
+
+       1行を4pxにして、画像の高さぶんだけ span させる（JS側で計算）。
+       JSが動くまでは下の既定値で、ひとまず縦に並ぶ。 */
     .gallery-grid {
-        @apply grid gap-1.5 px-6 pb-6 pt-1.5;
-        grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+        @apply grid items-start px-6 pb-8 pt-3;
+        grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+        grid-auto-rows: 4px;
+        column-gap: 14px;
     }
     .gallery-item {
-        @apply relative aspect-square cursor-zoom-in overflow-hidden rounded-[10px];
+        @apply relative mb-3.5 block w-full cursor-zoom-in overflow-hidden rounded-xl;
         background: var(--c-surface-2);
+        grid-row-end: span 60;
     }
-    .gallery-item img { @apply block size-full object-cover; transition: transform .2s; }
-    .gallery-item:hover img { @apply scale-105; }
+    /* 高さが決まったものは、計算結果で上書きする */
+    .gallery-item.sized { grid-row-end: var(--span); }
+    .gallery-item img {
+        @apply block h-auto w-full;
+        transition: opacity .2s;
+    }
+    .gallery-item:hover img { @apply opacity-85; }
     .gallery-item .gi-overlay {
-        @apply absolute inset-x-0 bottom-0 px-2 pt-3 pb-1.5 text-[11px] text-white opacity-0;
-        background: linear-gradient(transparent, rgb(0 0 0 / 0.72));
+        @apply absolute inset-x-0 bottom-0 px-3 pb-2 pt-6 text-[11px] text-white opacity-0;
+        font-family: var(--font-mono);
+        letter-spacing: .04em;
+        background: linear-gradient(transparent, rgb(0 0 0 / 0.75));
         transition: opacity .15s;
     }
     .gallery-item:hover .gi-overlay { @apply opacity-100; }
@@ -477,9 +631,9 @@
     .pagination .disabled { @apply pointer-events-none opacity-40; }
 
     /* ===== 検索 ===== */
-    .search-box { @apply my-4 flex gap-2 px-6; }
+    .search-box { @apply mx-auto my-4 flex max-w-[680px] gap-2 px-6; }
     .search-box input {
-        @apply min-h-11 flex-1 rounded-[10px] border px-3.5 text-sm;
+        @apply min-h-12 flex-1 rounded-full border px-5 text-sm;
         border-color: var(--c-line);
         background: var(--c-surface);
         color: var(--c-ink);
@@ -488,7 +642,10 @@
         outline: 2px solid var(--c-accent); outline-offset: 1px;
     }
     .search-box button {
-        @apply min-h-11 cursor-pointer rounded-[10px] border-0 px-5 text-sm font-semibold;
+        @apply min-h-12 cursor-pointer rounded-full border-0 px-6 text-[11px]
+               font-semibold uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
         background: var(--c-accent);
         color: var(--c-on-accent);
     }
@@ -504,7 +661,7 @@
 
     /* ===== 投稿主のページ ===== */
     .profile-head {
-        @apply border-b px-6 py-5;
+        @apply mx-auto max-w-[680px] border-b px-6 py-5;
         border-color: var(--c-line);
     }
     .profile-top { @apply mb-3 flex items-center gap-3.5; }
@@ -537,33 +694,36 @@
     /* ===== ストレージ・状態・管理で使う箱 ===== */
     .storage-wrap { @apply mx-auto my-5 max-w-[768px] px-6; }
     .storage-card {
-        @apply mb-4 rounded-[14px] border p-5;
+        @apply mb-4 rounded-xl border p-6;
         background: var(--c-surface);
         border-color: var(--c-line);
-        box-shadow: var(--c-shadow);
     }
     .storage-row {
         @apply flex justify-between gap-3 border-b py-2 text-sm;
         border-color: var(--c-line);
     }
     .storage-row:last-child { @apply border-b-0; }
-    .storage-row .label { color: var(--c-dim); }
+    .storage-row .label {
+        @apply text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .07em;
+        color: var(--c-dim);
+    }
     .storage-row .value { @apply font-semibold tabular-nums; font-family: var(--font-mono); }
     .disk-bar {
         @apply mt-2 h-2.5 overflow-hidden rounded-full;
         background: var(--c-surface-2);
     }
-    .disk-bar .fill {
-        @apply h-full;
-        background: linear-gradient(90deg, var(--c-accent), var(--c-ok));
-    }
+    .disk-bar .fill { @apply h-full; background: var(--c-ink); }
 
     /* ===== 汎用のボタンと小物 ===== */
     /* `.btn` は主たる操作（追加する・保存する）。目立たせる。
        並びの中の補助ボタンは `.st-btn` / `.btn-sub` を使う。 */
     .btn {
         @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5
-               rounded-[10px] border-0 px-4 text-[13px] font-semibold;
+               rounded-full border-0 px-5 text-[11px] font-semibold uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
         background: var(--c-accent);
         color: var(--c-on-accent);
         transition: filter .12s;
@@ -572,7 +732,9 @@
 
     .st-btn, .m-add, .m-edit, .tmb-go, .tmb-cancel {
         @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5
-               rounded-[10px] border px-4 text-[13px] font-semibold;
+               rounded-full border px-4 text-[11px] font-semibold uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
         border-color: var(--c-line);
         background: var(--c-surface);
         color: var(--c-ink);
@@ -603,9 +765,11 @@
         color: var(--c-dim);
     }
     .st-badge, .mini-pill, .badge {
-        @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5
-               text-[11px] font-semibold;
-        background: var(--c-surface-2);
+        @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5
+               text-[10px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        border-color: var(--c-line);
         color: var(--c-dim);
     }
     .msg { @apply text-[13px]; color: var(--c-dim); }
@@ -661,19 +825,19 @@
     }
 
     /* 出自タブ（管理画面・ミュート画面で共有） */
-    .src-tabs { @apply mb-3.5 flex flex-wrap gap-1.5; }
+    .src-tabs { @apply mb-4 flex flex-wrap gap-5 border-b; border-color: var(--c-line); }
     .src-tab {
-        @apply inline-flex min-h-9 cursor-pointer items-center rounded-full border
-               px-3.5 text-[13px] font-semibold;
-        border-color: var(--c-line);
-        background: var(--c-surface);
+        @apply inline-flex min-h-10 cursor-pointer items-center border-b-2
+               border-transparent px-1 text-[12px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
         color: var(--c-dim);
     }
-    .src-tab:hover { background: var(--c-surface-2); }
+    .src-tab:hover { color: var(--c-ink); }
     .src-tab.on {
-        background: var(--c-accent-soft);
-        border-color: var(--c-accent);
-        color: var(--c-accent-ink);
+        @apply font-bold;
+        border-bottom-color: var(--c-ink);
+        color: var(--c-ink);
     }
     .src-pane { @apply hidden; }
     .src-pane.on { @apply block; }
@@ -801,6 +965,12 @@
 /* ===== 狭い画面 =====
    サイドバーは画面上部の横スクロールに戻す。スマホで232px
    取られると本文が読めない。 */
+/* 右の稼働状態は、本文を削ってまで出さない */
+@media (max-width: 1080px) {
+    .status-rail { display: none; }
+    .with-rail { @apply px-0; max-width: none; }
+}
+
 @media (max-width: 860px) {
     body:has(.xnav) { padding-left: 0; }
     .xnav {

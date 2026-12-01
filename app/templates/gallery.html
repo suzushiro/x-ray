@@ -7,13 +7,14 @@
 {% include '_style.html' %}
 </head>
 <body>
-<header>
-    <div class="header-left"><h1>🖼 ギャラリー</h1>
-    <div class="meta">{{ items|length }}枚表示中</div></div>
-    <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
-</header>
 {% set src_base = '/gallery?category=' ~ current_category ~ ('&r18=1' if show_r18 else '') %}
 {% set active_page = 'gallery' %}
+<header>
+    <div class="header-left"><h1>ギャラリー</h1>
+    <div class="meta">{{ items|length }}枚表示中</div></div>
+    {% include '_src_select.html' %}
+    <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
+</header>
 {% include '_nav.html' %}
 
 <nav class="tabs">
