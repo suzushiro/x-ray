@@ -21,6 +21,10 @@ from twscrape import API, gather
 from twscrape.logger import set_log_level
 
 from db import DB_PATH, get_conn, init_db
+import notify              # n8n への通知（v68）
+
+# 通知の中身に入れる版。画面側と同じ既定値にしておく
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "68"
 from cache_utils import (
     CACHE_DIR,
     IMAGES_DIR,
@@ -284,9 +288,16 @@ async def add_accounts_from_file(api: API):
 
 
 def save_tweets(screen_name: str, tweets: list):
+    """
+    保存して (新規件数, 新規だったものの一覧) を返す。
+
+    一覧は通知（notify）が使う。**更新しただけの行を混ぜないこと。**
+    いいね数は巡回のたびに動くので、混ぜると同じ投稿で何度も鳴る。
+    """
     conn = get_conn()
     cur = conn.cursor()
     new_count = 0
+    fresh = []
 
     # アカウントのカテゴリで永続/キャッシュを判定
     cats = get_account_categories(conn, screen_name)
@@ -349,6 +360,13 @@ def save_tweets(screen_name: str, tweets: list):
             }
             quoted_json = json.dumps(quoted, ensure_ascii=False)
 
+        # 入れる前に在るかを見る。upsert のあとの rowcount / lastrowid では
+        # 挿入と更新を区別できない（SQLiteはどちらも rowcount=1 を返し、
+        # lastrowid は前の挿入の値が残る）。主キー照会なので安い。
+        existed = cur.execute(
+            "SELECT 1 FROM tweets WHERE tweet_id=?", (str(t.id),)
+        ).fetchone() is not None
+
         cur.execute("""
         INSERT INTO tweets
         (tweet_id, screen_name, content, created_at, url,
@@ -377,9 +395,16 @@ def save_tweets(screen_name: str, tweets: list):
             quoted_json,
             datetime.now(timezone.utc).isoformat(),
         ))
-        is_new = cur.rowcount and cur.lastrowid
-        if is_new:
+        if not existed:
             new_count += 1
+            fresh.append({
+                "tweet_id": str(t.id),
+                "screen_name": screen_name,
+                "content": t.rawContent,
+                "url": t.url,
+                "created_at": t.date.isoformat(),
+                "media_count": len(photo_urls) + len(video_items),
+            })
 
         # 全文検索の索引（tweets_fts）への同期は v58 で撤去した。
         # 既定のトークナイザが日本語の部分一致を1件も返さないので
@@ -389,7 +414,7 @@ def save_tweets(screen_name: str, tweets: list):
 
     conn.commit()
     conn.close()
-    return new_count
+    return new_count, fresh
 
 
 def log_result(screen_name, status, message="", new_tweets=0):
@@ -536,7 +561,20 @@ async def scrape_all():
                 continue
 
             tweets = await gather(api.user_tweets(user.id, limit=TWEETS_PER_USER))
-            new_count = save_tweets(screen_name, tweets)
+            new_count, fresh = save_tweets(screen_name, tweets)
+
+            # 条件に当たったら n8n へ知らせる。
+            # **ここで失敗しても巡回は止めない。** 通知は付け足しの機能で、
+            # n8n が落ちている日にアーカイブまで止まるほうが損。
+            if fresh:
+                try:
+                    n = notify.process(get_conn(), screen_name, fresh,
+                                       version=APP_VERSION)
+                    if n:
+                        print(f"[*] {screen_name}: 通知 {n}件 送信")
+                except Exception as e:
+                    print(f"[!] {screen_name}: 通知に失敗 "
+                          f"{type(e).__name__}: {e}")
 
             conn = get_conn()
             conn.execute(

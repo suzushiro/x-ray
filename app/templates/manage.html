@@ -42,6 +42,11 @@ textarea { resize: vertical; min-height: 120px;
     color: var(--c-accent-ink); font-weight: 600;
 }
 
+/* 通知ルールの行。監視対象の行と同じ構え */
+.notify-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+              padding: 10px 0; border-bottom: 1px solid var(--c-line); }
+.notify-row:last-of-type { border-bottom: none; }
+
 /* .msg は出し入れで知らせるので、既定は隠す（JSがクラスを付け替える） */
 .msg { margin-top: 10px; padding: 8px 12px; border-radius: 8px;
        font-size: 13px; display: none; }
@@ -244,6 +249,80 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
             </div>
         </div>
         {% endif %}
+        {# n8n への通知。X の枠の中に置く（いまのところX専用） #}
+        {% if g.name == 'x' %}
+        <div class="section">
+            <h2>🔔 通知（n8n → Discord）</h2>
+            <div class="note" style="margin-bottom:12px">
+                指定のアカウントが指定のワードを投稿したら、n8n の Webhook に
+                知らせます。Discordへ流すのは n8n 側の仕事です。<br>
+                <strong>ルールを作った時刻より後の投稿だけ</strong>が対象です
+                （作った瞬間に過去ぶんが飛ばないように）。
+                同じ投稿で二度は鳴りません。
+            </div>
+
+            {% for r in notify_rules %}
+            <div class="notify-row" data-id="{{ r.id }}">
+                <div class="account-info">
+                    <span class="account-name">@{{ r.screen_name }}</span>
+                    {% if not r.enabled %}<span class="mini-pill">停止中</span>{% endif %}
+                    {% if r.keywords_list %}
+                        {% for w in r.keywords_list %}
+                        <span class="mini-pill">{{ w }}</span>
+                        {% endfor %}
+                    {% else %}
+                        <span class="mini-pill">全投稿</span>
+                    {% endif %}
+                    {% if r.skip_rt %}<span class="mini-pill">RT除く</span>{% endif %}
+                    <div class="st-note">
+                        送る文: {{ r.message or '（固定文なし）' }}<br>
+                        宛先: <code>{{ r.webhook_masked }}</code>
+                        {% if r.fire_count %}・{{ r.fire_count }}回送信
+                        {%- if r.last_fired %}（最終 {{ r.last_fired }}）{% endif %}
+                        {% else %}・まだ送信なし{% endif %}
+                    </div>
+                    <div class="msg m-notify"></div>
+                </div>
+                <div class="row-btns">
+                    <button class="btn-sub" onclick="testNotify(this)">テスト送信</button>
+                    <button class="btn-sub" onclick="editNotify(this)">編集</button>
+                    <button class="btn-sub danger" onclick="deleteNotify(this)">削除</button>
+                </div>
+            </div>
+            {% endfor %}
+            {% if not notify_rules %}
+            <div class="off-note">まだルールがありません。</div>
+            {% endif %}
+
+            <div class="edit-box" id="notify-form" style="display:block">
+                <input type="hidden" class="n-id" value="">
+                <label>アカウント（@は不要）</label>
+                <input type="text" class="n-sn" placeholder="例: dummy_painter">
+                <label>ワード（カンマ区切り・どれか1つ当たれば通知。空なら全投稿）</label>
+                <input type="text" class="n-kw" placeholder="例: 新譜, リリース, 入荷">
+                <label>Discordへ送る固定文</label>
+                <input type="text" class="n-msg" placeholder="例: 新譜が出たよ">
+                <label>n8n の Webhook URL</label>
+                <input type="text" class="n-url"
+                       placeholder="https://n8n.example.com/webhook/xxxx">
+                <div class="st-note">
+                    編集のときは空のままにすると、いまのURLをそのまま使います。
+                </div>
+                <div class="cat-checks" style="margin-top:10px">
+                    <label class="cat-check checked">
+                        <input type="checkbox" class="n-skiprt" checked> リポストでは鳴らさない
+                    </label>
+                    <label class="cat-check checked">
+                        <input type="checkbox" class="n-enabled" checked> 有効
+                    </label>
+                </div>
+                <button class="btn" onclick="saveNotify(this)">保存する</button>
+                <button class="btn-sub" onclick="resetNotify()">新規に戻す</button>
+                <div class="msg m-notify-form"></div>
+            </div>
+        </div>
+        {% endif %}
+
         {# クッキーは X の取得に使うもの。IGの枠に出ていると紛らわしいので
            X の枠の中に置く #}
         {% if g.name == 'x' %}
@@ -417,6 +496,107 @@ async function purgeAccount(btn) {
     btn.disabled = true;
     try {
         const d = await post('/api/account/purge', fd);
+        if (d.ok) { location.reload(); return; }
+        alert(d.error);
+    } catch (e) {
+        alert('通信エラー: ' + e);
+    }
+    btn.disabled = false;
+}
+
+// ===== 通知ルール（n8n → Discord） =====
+//
+// Webhook URL は画面に出していない（マスク表示）。編集で空なら
+// 「変えない」の意味にしてある。毎回打ち直させると、結局どこかに
+// 平文で控えることになるため。
+function notifyForm() {
+    const f = document.getElementById('notify-form');
+    return {
+        box: f,
+        id: f.querySelector('.n-id'), sn: f.querySelector('.n-sn'),
+        kw: f.querySelector('.n-kw'), msg: f.querySelector('.n-msg'),
+        url: f.querySelector('.n-url'), skip: f.querySelector('.n-skiprt'),
+        on: f.querySelector('.n-enabled'), out: f.querySelector('.m-notify-form'),
+    };
+}
+
+function resetNotify() {
+    const f = notifyForm();
+    f.id.value = ''; f.sn.value = ''; f.kw.value = '';
+    f.msg.value = ''; f.url.value = '';
+    f.skip.checked = true; f.on.checked = true;
+    f.skip.closest('.cat-check').classList.add('checked');
+    f.on.closest('.cat-check').classList.add('checked');
+    f.out.className = 'msg m-notify-form';
+    f.out.textContent = '';
+}
+
+function editNotify(btn) {
+    const row = btn.closest('.notify-row');
+    const f = notifyForm();
+    f.id.value = row.dataset.id;
+    f.sn.value = row.querySelector('.account-name').textContent.trim().replace('@', '');
+    const pills = [...row.querySelectorAll('.mini-pill')].map(e => e.textContent.trim())
+        .filter(t => !['停止中', '全投稿', 'RT除く'].includes(t));
+    f.kw.value = pills.join(', ');
+    const m = row.querySelector('.st-note').textContent.match(/送る文:\s*(.*)/);
+    f.msg.value = (m && m[1] !== '（固定文なし）') ? m[1].trim() : '';
+    f.url.value = '';
+    f.box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    f.out.className = 'msg m-notify-form ok';
+    f.out.textContent = `ルール #${row.dataset.id} を編集中。URLは空なら変えません。`;
+}
+
+async function saveNotify(btn) {
+    const f = notifyForm();
+    const fd = new FormData();
+    if (f.id.value) fd.set('id', f.id.value);
+    fd.set('screen_name', f.sn.value);
+    fd.set('keywords', f.kw.value);
+    fd.set('message', f.msg.value);
+    fd.set('webhook_url', f.url.value);
+    if (f.skip.checked) fd.set('skip_rt', '1');
+    if (f.on.checked) fd.set('enabled', '1');
+    btn.disabled = true;
+    try {
+        const d = await post('/api/notify/save', fd);
+        if (d.ok) { location.reload(); return; }
+        f.out.className = 'msg m-notify-form err';
+        f.out.textContent = d.error;
+    } catch (e) {
+        f.out.className = 'msg m-notify-form err';
+        f.out.textContent = '通信エラー: ' + e;
+    }
+    btn.disabled = false;
+}
+
+async function testNotify(btn) {
+    const row = btn.closest('.notify-row');
+    const out = row.querySelector('.m-notify');
+    const fd = new FormData();
+    fd.set('id', row.dataset.id);
+    btn.disabled = true;
+    out.className = 'msg m-notify';
+    out.textContent = '送信中…';
+    try {
+        const d = await post('/api/notify/test', fd);
+        out.className = 'msg m-notify ' + (d.ok ? 'ok' : 'err');
+        out.textContent = d.ok ? `送れました（${d.detail}）` : d.error;
+    } catch (e) {
+        out.className = 'msg m-notify err';
+        out.textContent = '通信エラー: ' + e;
+    }
+    btn.disabled = false;
+}
+
+async function deleteNotify(btn) {
+    const row = btn.closest('.notify-row');
+    if (!confirm('このルールを削除しますか？\n\n送信済みの記録も消えます。')) return;
+    const fd = new FormData();
+    fd.set('id', row.dataset.id);
+    btn.disabled = true;
+    try {
+        const d = await post('/api/notify/delete', fd);
         if (d.ok) { location.reload(); return; }
         alert(d.error);
     } catch (e) {

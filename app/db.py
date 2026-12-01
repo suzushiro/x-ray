@@ -62,6 +62,32 @@ SCHEMA = [
         archived_at TEXT
     )"""),
 
+    ("notify_rules", """
+    CREATE TABLE IF NOT EXISTS notify_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        screen_name TEXT NOT NULL,          -- 監視するアカウント
+        keywords TEXT NOT NULL DEFAULT '',  -- カンマ区切り。空なら全部
+        message TEXT NOT NULL DEFAULT '',   -- Discordへ送る固定文
+        webhook_url TEXT NOT NULL,          -- n8n の受け口。**秘密情報**
+        skip_rt INTEGER NOT NULL DEFAULT 1, -- リポストでは鳴らさない
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT,                    -- これより前の投稿では鳴らさない
+        last_fired_at TEXT,
+        fire_count INTEGER NOT NULL DEFAULT 0
+    )"""),
+
+    ("notify_log", """
+    CREATE TABLE IF NOT EXISTS notify_log (
+        rule_id INTEGER NOT NULL,
+        tweet_id TEXT NOT NULL,
+        status TEXT NOT NULL,               -- sending / ok / error
+        detail TEXT,
+        sent_at TEXT,
+        -- **同じ投稿で二度鳴らさないための要。**
+        -- 送る前にここへ行を作り、作れなかったら送らない。
+        PRIMARY KEY (rule_id, tweet_id)
+    )"""),
+
     ("tweets", """
     CREATE TABLE IF NOT EXISTS tweets (
         tweet_id TEXT PRIMARY KEY,
@@ -213,6 +239,9 @@ INDEXES = [
     " ON scrape_log(run_at DESC)",
     "CREATE INDEX IF NOT EXISTS idx_media_index_sha ON media_index(sha256)",
     "CREATE INDEX IF NOT EXISTS idx_run_log_kind_id ON run_log(kind, id DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_notify_rules_sn"
+    " ON notify_rules(screen_name, enabled)",
+    "CREATE INDEX IF NOT EXISTS idx_notify_log_sent ON notify_log(sent_at DESC)",
 ]
 
 
@@ -342,6 +371,37 @@ def _m8(conn):
     add_column(conn, "accounts", "archived_at", "TEXT")
 
 
+def _m9(conn):
+    """
+    n8n への通知ルールを足す（v68）。
+
+    表そのものは SCHEMA 側の CREATE TABLE IF NOT EXISTS で作られるので、
+    ここは**既にDBを持っている人のため**に同じものを流すだけ。
+    """
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS notify_rules (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        screen_name TEXT NOT NULL,
+        keywords TEXT NOT NULL DEFAULT '',
+        message TEXT NOT NULL DEFAULT '',
+        webhook_url TEXT NOT NULL,
+        skip_rt INTEGER NOT NULL DEFAULT 1,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT,
+        last_fired_at TEXT,
+        fire_count INTEGER NOT NULL DEFAULT 0
+    )""")
+    conn.execute("""
+    CREATE TABLE IF NOT EXISTS notify_log (
+        rule_id INTEGER NOT NULL,
+        tweet_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        detail TEXT,
+        sent_at TEXT,
+        PRIMARY KEY (rule_id, tweet_id)
+    )""")
+
+
 MIGRATIONS = [
     (1, "accounts に profile_image_url", _m1),
     (2, "tweets に video_json / reply_to_tweet_id /"
@@ -352,6 +412,7 @@ MIGRATIONS = [
     (6, "全文検索の索引 tweets_fts を撤去（v58）", _m6),
     (7, "X側のミュート表 muted_accounts を追加（v61）", _m7),
     (8, "accounts に is_target / archived_at（監視をやめても残す・v66）", _m8),
+    (9, "n8n通知の notify_rules / notify_log を追加（v68）", _m9),
 ]
 
 

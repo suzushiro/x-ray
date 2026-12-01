@@ -5,6 +5,7 @@ import re
 import base64
 import secrets
 import shutil
+import sqlite3
 from datetime import datetime, timezone, timedelta
 from flask import Flask, render_template, request, redirect, url_for, jsonify, send_from_directory
 
@@ -22,6 +23,7 @@ import ig_bridge
 import sources        # 出自（X / IG）の登録と共通列の約束
 import presenters     # DBの行を画面用に整える
 import health         # 「黙って止まっている」の見張り
+import notify         # n8n への通知ルール（v68）
 import ig_migrate     # IG-Ray から引き継ぐ一度だけの移行
 from ig_migrate import import_ig_presets
 from presenters import format_tweet, map_tags, utc_key
@@ -42,7 +44,7 @@ except ValueError:
 # 画面に出すバージョン。zipの採番と揃える（リリースのたびにここを上げる）。
 # APP_VERSION 環境変数で上書きできるので、手元で検証中の版に印を付けたいときは
 # compose の environment に書けばよい。
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "67"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "68"
 
 # 外部公開はしない。
 # Tumblr投稿をAPI方式に固定した時点（v35）で、一時公開URLを使う
@@ -488,6 +490,8 @@ def manage():
             "wants_display_name": src.name == "x",
         })
 
+    notify_rules = _rule_rows()
+
     # クッキー登録済みアカウント数
     cookie_count = 0
     if os.path.exists(COOKIES_FILE):
@@ -502,6 +506,7 @@ def manage():
         groups=groups,
         all_categories=sorted(cats),
         cookie_count=cookie_count,
+        notify_rules=notify_rules,
     )
 
 
@@ -602,6 +607,157 @@ def api_account_purge():
     if not ok:
         return jsonify({"ok": False, "error": msg}), 400
     return jsonify({"ok": True})
+
+
+# ---------------------------------------------------------------------
+# n8n への通知ルール（v68）
+# ---------------------------------------------------------------------
+#
+# Webhook URL は**秘密情報**として扱う。画面には出さない（マスクする）。
+# スクリーンショットを貼った拍子に漏れるのが一番ありがちな事故なので、
+# 一覧でも編集欄でも伏せ、置き換えるときだけ新しいURLを打ってもらう。
+
+
+def _mask_url(url):
+    """https://n8n.example.com/webhook/****1a2b の形にする。"""
+    url = (url or "").strip()
+    if not url:
+        return ""
+    try:
+        from urllib.parse import urlparse
+        u = urlparse(url)
+        tail = (u.path or "")[-4:]
+        return f"{u.scheme}://{u.netloc}/****{tail}"
+    except Exception:
+        return "****"
+
+
+def _rule_rows():
+    conn = db_ro()
+    try:
+        rows = [dict(r) for r in conn.execute(
+            "SELECT * FROM notify_rules ORDER BY id")]
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+    for r in rows:
+        r["keywords_list"] = notify.split_keywords(r.get("keywords"))
+        r["webhook_masked"] = _mask_url(r.pop("webhook_url", ""))
+        r["last_fired"] = (r.get("last_fired_at") or "")[:16].replace("T", " ")
+    return rows
+
+
+@app.route("/api/notify/save", methods=["POST"])
+def api_notify_save():
+    """
+    ルールの追加・更新。id が空なら追加。
+
+    URL が空の更新は「変えない」の意味にする。伏せて表示している以上、
+    編集のたびに打ち直させると結局どこかに平文で残すことになる。
+    """
+    f = request.form
+    sn = (f.get("screen_name") or "").strip().lstrip("@")
+    url = (f.get("webhook_url") or "").strip()
+    rid = (f.get("id") or "").strip()
+    if not sn:
+        return jsonify({"ok": False, "error": "アカウント名を入れてください"}), 400
+    if url and not url.lower().startswith(("http://", "https://")):
+        return jsonify({"ok": False,
+                        "error": "Webhook URLは http:// か https:// で始めてください"}), 400
+    if not rid and not url:
+        return jsonify({"ok": False, "error": "Webhook URLを入れてください"}), 400
+
+    vals = {
+        "screen_name": sn,
+        "keywords": (f.get("keywords") or "").strip(),
+        "message": (f.get("message") or "").strip(),
+        "skip_rt": 1 if f.get("skip_rt") else 0,
+        "enabled": 1 if f.get("enabled") else 0,
+    }
+    conn = get_conn()
+    try:
+        if rid:
+            sets = ", ".join(f"{k}=?" for k in vals)
+            args = list(vals.values())
+            if url:
+                sets += ", webhook_url=?"
+                args.append(url)
+            args.append(rid)
+            cur = conn.execute(f"UPDATE notify_rules SET {sets} WHERE id=?", args)
+            if not cur.rowcount:
+                return jsonify({"ok": False, "error": "そのルールはありません"}), 400
+        else:
+            # 作成時刻を入れる。**これより前の投稿では鳴らさない**ための印。
+            #
+            # 列と値は**名前で並べる**。`(*vals.values(), url, ...)` のように
+            # 位置で渡すと、辞書の並びと列の並びがずれて別の列に入る
+            # （実際、webhook_url に skip_rt の 0 が入って通知が死んでいた）。
+            cols = list(vals) + ["webhook_url", "created_at"]
+            args = [vals[k] for k in vals] + [
+                url, datetime.now(timezone.utc).isoformat()]
+            conn.execute(
+                f"INSERT INTO notify_rules ({', '.join(cols)})"
+                f" VALUES ({', '.join('?' * len(cols))})", args)
+        conn.commit()
+    except sqlite3.Error as e:
+        return jsonify({"ok": False,
+                        "error": f"保存できませんでした: {type(e).__name__}: {e}"}), 400
+    finally:
+        conn.close()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/notify/delete", methods=["POST"])
+def api_notify_delete():
+    conn = get_conn()
+    try:
+        conn.execute("DELETE FROM notify_rules WHERE id=?",
+                     (request.form.get("id"),))
+        conn.execute("DELETE FROM notify_log WHERE rule_id=?",
+                     (request.form.get("id"),))
+        conn.commit()
+    except sqlite3.Error as e:
+        return jsonify({"ok": False, "error": str(e)}), 400
+    finally:
+        conn.close()
+    return jsonify({"ok": True})
+
+
+@app.route("/api/notify/test", methods=["POST"])
+def api_notify_test():
+    """
+    試しに1通送る。**n8n側の設定を直すのに要る。**
+    通知は条件が揃った時しか飛ばないので、これが無いと
+    「設定が正しいか」を確かめるのに本物の投稿を待つことになる。
+    """
+    conn = db_ro()
+    try:
+        row = conn.execute("SELECT * FROM notify_rules WHERE id=?",
+                           (request.form.get("id"),)).fetchone()
+    except sqlite3.Error:
+        row = None
+    finally:
+        conn.close()
+    if not row:
+        return jsonify({"ok": False, "error": "そのルールはありません"}), 400
+    rule = dict(row)
+    rule["keywords"] = notify.split_keywords(rule.get("keywords"))
+    post = {
+        "tweet_id": "0", "screen_name": rule["screen_name"],
+        "display_name": rule["screen_name"],
+        "content": "これはX-Rayからのテスト送信です。"
+                   "この文面の位置に投稿本文が入ります。",
+        "url": f"https://x.com/{rule['screen_name']}",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "media_count": 0, "test": True,
+    }
+    ok, detail = notify.post_json(
+        rule["webhook_url"],
+        notify.payload_for(rule, post, rule["keywords"][:1], APP_VERSION))
+    if not ok:
+        return jsonify({"ok": False, "error": f"送れませんでした（{detail}）"}), 400
+    return jsonify({"ok": True, "detail": detail})
 
 
 @app.route("/api/backfill/add", methods=["POST"])
@@ -1411,7 +1567,10 @@ def status():
     ig_backfill = ig_bridge.backfill_jobs(ro) if ig_on() else []
 
     return render_template("status.html", logs=logs, runs=runs,
-                           accounts=accounts, ig_backfill=ig_backfill)
+                           accounts=accounts, ig_backfill=ig_backfill,
+                           # 通知が飛んだ／飛ばなかった記録。
+                           # 鳴らないときに気づく手段がここしかない
+                           notify_log=notify.recent(ro, 20))
 
 
 if __name__ == "__main__":

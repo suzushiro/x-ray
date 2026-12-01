@@ -80,10 +80,24 @@ for f in sorted(TPL.glob("*.html")):
 STATE = {"active", "on", "open", "marked", "done", "selected", "checked",
          "disabled", "ok", "err", "fill", "single", "multi", "inline",
          "is-rt", "self-reply", "warn", "danger", "muted", "no-transition"}
-known = set(re.findall(r"\.([a-zA-Z][\w-]*)", src + page_styles + out))
+# JSが掴むためだけのクラス（見た目を持たない）は、定義が無くて正しい。
+# **名前の付け方で見分けない。** JS側で querySelector などに実際に
+# 書かれているものだけを「意図した掴み手」として数える。
+# こうすれば、綴りを間違えた掴み手は今までどおり見つかる。
+js = "\n".join(f.read_text() for f in TPL.glob("*.html"))
+hooks = set()
+sel = re.compile(r"(?:querySelector(?:All)?|closest|matches)\(\s*[`'\"]([^`'\"]+)")
+for m in sel.finditer(js):
+    hooks.update(re.findall(r"\.([a-zA-Z][\w-]*)", m.group(1)))
+cls = re.compile(r"classList\.(?:add|remove|toggle|contains)\(\s*['\"]([\w-]+)")
+for m in cls.finditer(js):
+    hooks.add(m.group(1))
+
+known = set(re.findall(r"\.([a-zA-Z][\w-]*)", src + page_styles + out)) | hooks
 orphan = sorted(c for c in used if c not in known and c not in STATE)
-check(f"使っている {len(used)}クラスに定義がある",
+check(f"使っている {len(used)}クラスに定義か掴み手がある",
       not orphan, f"定義なし: {orphan[:10]}")
+print(f"    （うち {len(hooks & set(used))}個はJSが掴むためのクラス）")
 
 # ---------------------------------------------------------------------
 print("\n== ページ内 <style> が共通CSSを壊していないか ==")
