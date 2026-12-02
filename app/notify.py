@@ -54,6 +54,27 @@ def matched_keywords(content, keywords):
     return [w for w in keywords if w.lower() in low]
 
 
+def rule_hits(content, keywords, match_all=False):
+    """
+    このルールが鳴るか。鳴るなら当たったワード、鳴らないなら **None**。
+
+    空配列（ワード無しのルール＝全投稿が対象）と「当たらなかった」を
+    取り違えないよう、鳴らないときは None を返す。
+
+    `match_all` は「**全部含むときだけ**」（AND）。既定は OR。
+    「です」のような短い語を混ぜると OR では丁寧語の投稿すべてに
+    当たるので、絞りたいときに選ぶ。
+    """
+    if not keywords:
+        return []                      # ワード無し＝全投稿が対象
+    hits = matched_keywords(content, keywords)
+    if not hits:
+        return None
+    if match_all and len(hits) < len(keywords):
+        return None                    # 1語でも欠けたら鳴らさない
+    return hits
+
+
 def is_retweet(content):
     """通常リポストか。本文が `RT @name:` で始まる。"""
     return bool(re.match(r"^RT @[A-Za-z0-9_]{1,15}:", content or ""))
@@ -97,20 +118,36 @@ def load_rules(conn, screen_name=None):
     return out
 
 
-def _claim(conn, rule_id, tweet_id):
+def _claim(conn, rule_id, tweet_id, matched=""):
     """
     送る権利を取る。**先に記録を作ってから送る。**
 
     逆にすると、送った直後に落ちたとき記録が残らず、次の巡回で
     もう一度鳴る。UNIQUE に弾かれたら、誰かがもう送っている。
+
+    `matched` は**なぜ鳴ったか**。これが残っていないと、
+    「ワードと関係なく飛んでいる」を確かめる手段が無い（v70で追加）。
     """
     try:
         cur = conn.execute(
             "INSERT OR IGNORE INTO notify_log"
-            " (rule_id, tweet_id, status, sent_at) VALUES (?,?,'sending',?)",
-            (rule_id, tweet_id, datetime.now(timezone.utc).isoformat()))
+            " (rule_id, tweet_id, status, matched, sent_at)"
+            " VALUES (?,?,'sending',?,?)",
+            (rule_id, tweet_id, matched,
+             datetime.now(timezone.utc).isoformat()))
         conn.commit()
         return cur.rowcount > 0
+    except sqlite3.OperationalError:
+        # matched 列がまだ無い古いDB。通知そのものは止めない
+        try:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO notify_log"
+                " (rule_id, tweet_id, status, sent_at) VALUES (?,?,'sending',?)",
+                (rule_id, tweet_id, datetime.now(timezone.utc).isoformat()))
+            conn.commit()
+            return cur.rowcount > 0
+        except sqlite3.Error:
+            return False
     except sqlite3.Error:
         return False
 
@@ -182,6 +219,8 @@ def payload_for(rule, post, matched, version=""):
             "id": rule.get("id"),
             "screen_name": rule.get("screen_name"),
             "keywords": rule.get("keywords") or [],
+            # どの当たり方で鳴ったか。n8n 側で文面を変えたいとき用
+            "match": "all" if rule.get("match_all") else "any",
             "matched": matched,
         },
         "post": post,
@@ -215,11 +254,14 @@ def process(conn, screen_name, posts, version="", sender=None):
             # 過去ぶんがまとめて飛ぶと、通知が信用されなくなる
             if born and (post.get("created_at") or "") < born:
                 continue
-            hits = matched_keywords(content, rule["keywords"])
-            if rule["keywords"] and not hits:
+            hits = rule_hits(content, rule["keywords"],
+                             match_all=bool(rule.get("match_all")))
+            if hits is None:
                 continue
             tid = str(post.get("tweet_id") or "")
-            if not tid or not _claim(conn, rule["id"], tid):
+            # 何に当たったのかを残す。ワード無しのルールは「全投稿」
+            why = "/".join(hits) if hits else "全投稿"
+            if not tid or not _claim(conn, rule["id"], tid, why):
                 continue
             url = (rule.get("webhook_url") or "").strip()
             if not url:
@@ -237,8 +279,19 @@ def recent(conn, limit=20):
     try:
         return [dict(r) for r in conn.execute("""
             SELECT l.sent_at, l.status, l.detail, l.tweet_id,
+                   COALESCE(l.matched, '') AS matched,
                    r.screen_name, r.message
             FROM notify_log l LEFT JOIN notify_rules r ON r.id = l.rule_id
             ORDER BY l.sent_at DESC LIMIT ?""", (limit,))]
+    except sqlite3.OperationalError:
+        # matched 列がまだ無い古いDB
+        try:
+            return [dict(r, matched="") for r in conn.execute("""
+                SELECT l.sent_at, l.status, l.detail, l.tweet_id,
+                       r.screen_name, r.message
+                FROM notify_log l LEFT JOIN notify_rules r ON r.id = l.rule_id
+                ORDER BY l.sent_at DESC LIMIT ?""", (limit,))]
+        except sqlite3.Error:
+            return []
     except sqlite3.Error:
         return []

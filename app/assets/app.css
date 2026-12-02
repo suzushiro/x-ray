@@ -167,6 +167,18 @@
     /* 管理（設定）は他と役割が違うので、少し離して足元に置く */
     .xnav a.xnav-last { @apply mt-auto; }
     .xnav a.active { background: var(--c-accent-soft); color: var(--c-ink); }
+
+    /* 異常のときだけ Status に出す丸。
+       狭い画面ではヘッダーの稼働バーを隠すので、これが唯一の合図になる。
+       地の色で縁を取って、アイコンの線に重なっても形が分かるようにする。 */
+    .xnav a { position: relative; }
+    .nav-badge {
+        @apply absolute block rounded-full;
+        top: 6px; right: 6px; width: 9px; height: 9px;
+        border: 2px solid var(--c-bg);
+        background: var(--c-alert);
+    }
+    .nav-badge-warn { background: var(--c-warn); }
     /* アイコンの下に出す小さなラベル。絵文字だけだと意味が取りづらい */
     .xnav a span { @apply hidden; }
 
@@ -1033,6 +1045,13 @@
     .src-select { @apply min-h-10 flex-none; }
     main, .search-box, .profile-head, .storage-wrap { @apply px-4; }
     header, .tabs-wrap { @apply px-3; }
+
+    /* 稼働状態はヘッダーから降ろす。
+       スマホだと本文より先に3行ぶん占めるうえ、平常時は毎回同じことしか
+       言わない。異常は Status のアイコンに出る赤い丸（.nav-badge）で
+       知らせ、詳しくは状態の画面に置く。
+       **ヘッダーの中だけ**を隠す。ミュートなどページ本文の警告は残す。 */
+    header .health { display: none; }
 }
 
 /* 印刷と、動きを減らす設定 */

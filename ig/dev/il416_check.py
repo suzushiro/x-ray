@@ -9,8 +9,10 @@ instaloader 4.16 への移植（v4.19）の検証。
   廃止されたクエリには 400 feedback_required / 401 が返り、それを
   「アカウントが制限された」と読み違えて、生きているアカウントを1か月寝かせた。
 
-  ログイン検証（test_login、旧式 query_hash）も同時期に廃止されていて、
-  4.16 でも直っていない（上流 issue #2792）。
+  ログイン検証（test_login、旧式 query_hash）も同時期に廃止された
+  （上流 issue #2792）。4.16.1 で上流は新しいクエリに直したが、X-Ray は
+  巡回と同じ経路で確かめる verify_session() を使い続ける（「検証は通るが
+  取得は通らない」のズレが起きないほうを採る）。
 
 検証すること:
   1. 4.16 が入っていて、廃止されたクエリを投げないこと
@@ -74,7 +76,17 @@ def test_version():
     check("4.16 以上が入っている", v >= (4, 16), instaloader.__version__)
     req = open(os.path.join(ROOT, "app", "requirements.txt"),
                encoding="utf-8").read()
-    check("requirements.txt は 4.16 に固定", "instaloader==4.16" in req, req)
+    # **固定している版そのもの**を取り出して見る。部分一致（"==4.16" in req）
+    # だと 4.16.99 でも通ってしまい、固定の意味が無い。
+    import re as _re2
+    m = _re2.search(r"^\s*instaloader==([0-9][0-9.]*)\s*$", req, _re2.M)
+    pin = m.group(1) if m else ""
+    pin_t = tuple(int(x) for x in pin.split(".")) if pin else ()
+    check("requirements.txt で版を固定している", bool(pin), pin or "見つからない")
+    check("固定しているのは 4.16 以上", pin_t >= (4, 16), pin)
+    # 入っている版と固定が食い違うと、手元で通って本番で落ちる
+    check("入っている版と固定が一致している",
+          instaloader.__version__ == pin, f"入: {instaloader.__version__} / 固定: {pin}")
     # コメントで 4.15.3 の経緯に触れているので、**固定行だけ**を見る。
     # 単純な部分一致だと説明文に反応して誤検知する。
     import re as _re

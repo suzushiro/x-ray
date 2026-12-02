@@ -620,7 +620,7 @@ SESSION_HELP = """
         docker run --rm -it \\
           -v ~/insta-ray/data/sessions:/sessions \\
           python:3.12-slim \\
-          bash -c 'pip install -q instaloader==4.16 && \\
+          bash -c 'pip install -q instaloader==4.16.1 && \\
                    instaloader -l "$0" && \\
                    cp /root/.config/instaloader/session-* /sessions/' \\
           IGアカウント名
@@ -713,9 +713,13 @@ def make_loader(login_user=None, verify=True):
     # **test_login() は使わない。**
     # test_login() は旧式の query_hash（d6f4427…）を GET で叩くが、
     # Instagram は 2026-10 にこれを廃止しており、有効なセッションでも
-    # 400 feedback_required / HTML を返す（instaloader 4.16 でも未修正、
-    # 上流 issue #2792）。これを信じた結果、生きているアカウントを
-    # 「制限されている」と誤認して1か月止めていた。
+    # 400 feedback_required / HTML を返す（上流 issue #2792）。
+    # これを信じた結果、生きているアカウントを「制限されている」と
+    # 誤認して1か月止めていた。
+    #
+    # 4.16.1 で上流も新しいクエリに直ったが、**それでも使わない。**
+    # verify_session() は巡回と同じ経路（get_posts の1ページ目）を見るので、
+    # 「検証は通るが取得は通らない／その逆」が起きない。
     #
     # ここではクッキーが揃っているかだけを見る（通信しない）。
     # 本当に通るかは最初のアカウントの取得で分かり、セッション起因の

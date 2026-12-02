@@ -15,6 +15,10 @@ from datetime import datetime, timedelta, timezone
 
 JST = timezone(timedelta(hours=9))
 
+# 出口（回線分離）の記録を run_log に入れるときの種別。
+# 書くのは scraper.py、読むのは web.py とここ。
+EGRESS_KIND = "egress"
+
 # 取得が「黙って止まる」のを原因に関係なく見張るしきい値（時間）。
 # 出口IPの判定で12日止まったとき、入れたのは「出口の異常をログに残す」で、
 # 原因を1つ塞いだだけだった。想定していない死に方は必ず残るので、
@@ -71,6 +75,67 @@ def check_stale(conn):
         # 代用のときは「ログが刈られるほど長く止まっている」の合図でもある。
         "basis": basis,
     }
+
+
+# ---------------------------------------------------------------------------
+# ナビのバッジに出す「重さ」
+# ---------------------------------------------------------------------------
+#
+# 狭い画面ではヘッダーの稼働バーを出さない（スマホだと本文より先に
+# 3行ぶん占める）。そのかわり**異常のときだけ** Status のアイコンへ
+# 赤い丸を出す。平常時は何も出さない。
+#
+# 「出さない」を選ぶ以上、**異常を1つでも取りこぼすと黙って止まる**に
+# 逆戻りする。なので判定はヘッダーの帯と同じ材料から作り、片方だけ
+# 直して食い違う、が起きないようにしてある（検査で突き合わせている）。
+
+def alert(conn, ig_health=None):
+    """
+    いま出すべき警告の重さを返す。 "error" / "warn" / None。
+
+    ヘッダーの帯に出る条件と**同じもの**を見る:
+      error … 取得が止まっている／IGが止まっている・ログイン失敗／
+              回線分離で取得停止
+      warn  … 連続でエラーを出しているアカウントがある／
+              出口IPが変わった／IGの出口が怪しい
+    """
+    level = None
+
+    def raise_to(v):
+        nonlocal level
+        if v == "error" or (v == "warn" and level is None):
+            level = v
+
+    if check_stale(conn):
+        raise_to("error")
+
+    if ig_health:
+        if ig_health.get("stale") or ig_health.get("login"):
+            raise_to("error")
+        eg = ig_health.get("egress")
+        if eg:
+            raise_to("warn" if eg.get("status") == "egress_warn" else "error")
+
+    try:
+        row = conn.execute(
+            "SELECT status FROM run_log WHERE kind = ?"
+            " AND run_at > datetime('now', '-12 hours')"
+            " ORDER BY run_at DESC LIMIT 1", (EGRESS_KIND,)).fetchone()
+        if row:
+            raise_to("error" if row["status"] == "error" else "warn")
+
+        # 連続でこけているアカウント。帯の error_accounts と同じ条件
+        row = conn.execute(
+            "SELECT screen_name FROM scrape_log WHERE status = 'error'"
+            " AND run_at > datetime('now', '-3 hours')"
+            " GROUP BY screen_name HAVING COUNT(*) >= 2 LIMIT 1").fetchone()
+        if row:
+            raise_to("warn")
+    except sqlite3.Error:
+        # 数えられないのは異常の証拠にならない。黙って平常扱いにする
+        pass
+
+    return level
 
 
 # ---------------------------------------------------------------------------

@@ -258,11 +258,22 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
                 知らせます。Discordへ流すのは n8n 側の仕事です。<br>
                 <strong>ルールを作った時刻より後の投稿だけ</strong>が対象です
                 （作った瞬間に過去ぶんが飛ばないように）。
-                同じ投稿で二度は鳴りません。
+                同じ投稿で二度は鳴りません。<br>
+                ワードは<strong>本文に含まれていれば当たり</strong>（部分一致・
+                大文字小文字は区別しない）。「です」のような短い語を入れると
+                ほとんどの投稿に当たります。何に当たって鳴ったかは
+                <a href="/status">状態の画面</a>で確かめられます。
             </div>
 
             {% for r in notify_rules %}
-            <div class="notify-row" data-id="{{ r.id }}">
+            {# 編集で読み戻す値は data- に持たせる。札の文字を読み返すと、
+               札を1つ足すたびに「どれがワードか」の除外一覧が増えていく #}
+            <div class="notify-row" data-id="{{ r.id }}"
+                 data-keywords="{{ r.keywords or '' }}"
+                 data-message="{{ r.message or '' }}"
+                 data-skiprt="{{ 1 if r.skip_rt else 0 }}"
+                 data-matchall="{{ 1 if r.match_all else 0 }}"
+                 data-enabled="{{ 1 if r.enabled else 0 }}">
                 <div class="account-info">
                     <span class="account-name">@{{ r.screen_name }}</span>
                     {% if not r.enabled %}<span class="mini-pill">停止中</span>{% endif %}
@@ -270,6 +281,9 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
                         {% for w in r.keywords_list %}
                         <span class="mini-pill">{{ w }}</span>
                         {% endfor %}
+                        {% if r.keywords_list|length > 1 %}
+                        <span class="mini-pill">{{ '全部含む' if r.match_all else 'どれか1つ' }}</span>
+                        {% endif %}
                     {% else %}
                         <span class="mini-pill">全投稿</span>
                     {% endif %}
@@ -298,7 +312,7 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
                 <input type="hidden" class="n-id" value="">
                 <label>アカウント（@は不要）</label>
                 <input type="text" class="n-sn" placeholder="例: dummy_painter">
-                <label>ワード（カンマ区切り・どれか1つ当たれば通知。空なら全投稿）</label>
+                <label>ワード（カンマ区切り。空なら全投稿）</label>
                 <input type="text" class="n-kw" placeholder="例: 新譜, リリース, 入荷">
                 <label>Discordへ送る固定文</label>
                 <input type="text" class="n-msg" placeholder="例: 新譜が出たよ">
@@ -309,12 +323,19 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
                     編集のときは空のままにすると、いまのURLをそのまま使います。
                 </div>
                 <div class="cat-checks" style="margin-top:10px">
+                    <label class="cat-check">
+                        <input type="checkbox" class="n-matchall"> ワードを全部含むときだけ
+                    </label>
                     <label class="cat-check checked">
                         <input type="checkbox" class="n-skiprt" checked> リポストでは鳴らさない
                     </label>
                     <label class="cat-check checked">
                         <input type="checkbox" class="n-enabled" checked> 有効
                     </label>
+                </div>
+                <div class="st-note">
+                    既定は<strong>どれか1つ当たれば通知</strong>。上を入れると
+                    <strong>全部そろったときだけ</strong>になります。
                 </div>
                 <button class="btn" onclick="saveNotify(this)">保存する</button>
                 <button class="btn-sub" onclick="resetNotify()">新規に戻す</button>
@@ -516,17 +537,24 @@ function notifyForm() {
         id: f.querySelector('.n-id'), sn: f.querySelector('.n-sn'),
         kw: f.querySelector('.n-kw'), msg: f.querySelector('.n-msg'),
         url: f.querySelector('.n-url'), skip: f.querySelector('.n-skiprt'),
+        all: f.querySelector('.n-matchall'),
         on: f.querySelector('.n-enabled'), out: f.querySelector('.m-notify-form'),
     };
+}
+
+// チェックは見た目のクラスも一緒に動かす（wireCats は change でしか動かない）
+function setCheck(cb, on) {
+    cb.checked = on;
+    cb.closest('.cat-check').classList.toggle('checked', on);
 }
 
 function resetNotify() {
     const f = notifyForm();
     f.id.value = ''; f.sn.value = ''; f.kw.value = '';
     f.msg.value = ''; f.url.value = '';
-    f.skip.checked = true; f.on.checked = true;
-    f.skip.closest('.cat-check').classList.add('checked');
-    f.on.closest('.cat-check').classList.add('checked');
+    setCheck(f.skip, true);
+    setCheck(f.on, true);
+    setCheck(f.all, false);          // 既定は「どれか1つ」
     f.out.className = 'msg m-notify-form';
     f.out.textContent = '';
 }
@@ -536,12 +564,14 @@ function editNotify(btn) {
     const f = notifyForm();
     f.id.value = row.dataset.id;
     f.sn.value = row.querySelector('.account-name').textContent.trim().replace('@', '');
-    const pills = [...row.querySelectorAll('.mini-pill')].map(e => e.textContent.trim())
-        .filter(t => !['停止中', '全投稿', 'RT除く'].includes(t));
-    f.kw.value = pills.join(', ');
-    const m = row.querySelector('.st-note').textContent.match(/送る文:\s*(.*)/);
-    f.msg.value = (m && m[1] !== '（固定文なし）') ? m[1].trim() : '';
+    // 値は data- から読む。札の文字を読み返すと、札を足すたびに
+    // 「どれがワードか」の除外一覧が増えて壊れる
+    f.kw.value = row.dataset.keywords || '';
+    f.msg.value = row.dataset.message || '';
     f.url.value = '';
+    setCheck(f.skip, row.dataset.skiprt === '1');
+    setCheck(f.all, row.dataset.matchall === '1');
+    setCheck(f.on, row.dataset.enabled === '1');
     f.box.scrollIntoView({ behavior: 'smooth', block: 'center' });
     f.out.className = 'msg m-notify-form ok';
     f.out.textContent = `ルール #${row.dataset.id} を編集中。URLは空なら変えません。`;
@@ -556,6 +586,7 @@ async function saveNotify(btn) {
     fd.set('message', f.msg.value);
     fd.set('webhook_url', f.url.value);
     if (f.skip.checked) fd.set('skip_rt', '1');
+    if (f.all.checked) fd.set('match_all', '1');
     if (f.on.checked) fd.set('enabled', '1');
     btn.disabled = true;
     try {

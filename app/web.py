@@ -1,6 +1,7 @@
 import json
 import os
 import time
+import threading
 import re
 import base64
 import secrets
@@ -44,7 +45,7 @@ except ValueError:
 # 画面に出すバージョン。zipの採番と揃える（リリースのたびにここを上げる）。
 # APP_VERSION 環境変数で上書きできるので、手元で検証中の版に印を付けたいときは
 # compose の environment に書けばよい。
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "69"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "71"
 
 # 外部公開はしない。
 # Tumblr投稿をAPI方式に固定した時点（v35）で、一時公開URLを使う
@@ -65,6 +66,8 @@ def _inject_flags():
         "app_version": APP_VERSION,
         "ig_configured": ig_bridge.configured(),
         "ig_error": ig_bridge.IG_LAST_ERROR or ig_bridge.IG_DB_REASON,
+        # 関数のまま渡す。ナビを描く画面だけが呼ぶ
+        "nav_alert": nav_alert,
     }
 
 
@@ -335,6 +338,48 @@ except ValueError:
     IG_INTERVAL_SEC, IG_STALE_INTERVALS = 21600.0, 3.0
 
 
+
+
+# ---------------------------------------------------------------------------
+# ナビのバッジ（狭い画面での稼働状態）
+# ---------------------------------------------------------------------------
+#
+# 狭い画面ではヘッダーの稼働バーを隠すので、異常のときだけ Status の
+# アイコンに赤い丸を出す。**どの画面にも出す**必要があるため、
+# テンプレートから呼べるようにして _nav.html の中だけで評価する
+# （値ではなく関数を渡す。ナビを出さない部分描画では数えさせない）。
+#
+# 判定は毎回数え直さない。巡回は15分おきなので1分の遅れは問題にならず、
+# 無限スクロールで1画面に何度も描画されるほうが効く。
+_NAV_TTL_SEC = 60.0
+_nav_cache = {"at": 0.0, "level": None}
+_nav_lock = threading.Lock()
+
+
+def nav_alert():
+    """Status アイコンに出す警告の重さ。"error" / "warn" / None。"""
+    now = time.time()
+    with _nav_lock:
+        if now - _nav_cache["at"] < _NAV_TTL_SEC:
+            return _nav_cache["level"]
+    level = None
+    try:
+        conn = db_ro()
+        ig = (ig_bridge.health(conn, IG_INTERVAL_SEC, IG_STALE_INTERVALS)
+              if ig_on() else None)
+        level = health.alert(conn, ig_health=ig)
+    except Exception:
+        # 見張りの失敗で画面を落とさない。出さないほうに倒す
+        level = None
+    with _nav_lock:
+        _nav_cache.update({"at": now, "level": level})
+    return level
+
+
+def nav_alert_expire():
+    """検査用。次の呼び出しで見直させる。"""
+    with _nav_lock:
+        _nav_cache.update({"at": 0.0, "level": None})
 
 
 @app.route("/")
@@ -673,6 +718,8 @@ def api_notify_save():
         "keywords": (f.get("keywords") or "").strip(),
         "message": (f.get("message") or "").strip(),
         "skip_rt": 1 if f.get("skip_rt") else 0,
+        # ワードの当たり方。既定は OR（どれか1つ）
+        "match_all": 1 if f.get("match_all") else 0,
         "enabled": 1 if f.get("enabled") else 0,
     }
     conn = get_conn()

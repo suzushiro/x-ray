@@ -364,6 +364,205 @@ like = conn.execute("SELECT like_count FROM tweets WHERE tweet_id='900'").fetcho
 conn.close()
 check("それでも数字の更新は入る", like == 99, str(like))
 
+# ---------------------------------------------------------------------
+print("\n== [9] なぜ鳴ったかが残る（v70） ==")
+#
+# 「ワードと関係なく飛んでいる気がする」を**確かめられる**ようにする。
+# 記録が無いと、設定の勘違いなのか取りこぼしなのか永久に分からない。
+
+rid9 = add_rule(sn="shop", kw="限定, セール", msg="お知らせ")
+
+
+def matched_of(tweet_id, rule_id=None):
+    conn = db.get_conn()
+    try:
+        row = conn.execute(
+            "SELECT matched FROM notify_log WHERE tweet_id=?"
+            + (" AND rule_id=?" if rule_id else ""),
+            (str(tweet_id),) + ((rule_id,) if rule_id else ())).fetchone()
+    finally:
+        conn.close()
+    return row["matched"] if row else None
+
+
+run([post(9001, "限定セールです")], sn="shop")
+check("当たったワードが記録に残る", matched_of(9001, rid9) == "限定/セール",
+      str(matched_of(9001, rid9)))
+
+run([post(9002, "セールやります")], sn="shop")
+check("当たった1語だけが残る", matched_of(9002, rid9) == "セール",
+      str(matched_of(9002, rid9)))
+
+# ワード無しのルール（＝全投稿が対象）は、そうと分かる形で残す。
+# 「ワードを入れ忘れている」と「ワードに当たった」を見分けるため。
+rid_all = add_rule(sn="other", kw="", msg="全部")
+run([post(9003, "なんでもない投稿", sn="other")], sn="other")
+check("ワード無しのルールは『全投稿』と残る",
+      matched_of(9003, rid_all) == "全投稿", str(matched_of(9003, rid_all)))
+
+# 状態画面に出す一覧にも載る
+conn = db.get_conn()
+rec = notify.recent(conn, 20)
+conn.close()
+check("状態画面の一覧に当たったワードが載る",
+      any(r.get("matched") == "限定/セール" for r in rec),
+      str([r.get("matched") for r in rec][:4]))
+
+# 列がまだ無い古いDBでも通知は止めない（マイグレーション前に巡回が回る）
+conn = db.get_conn()
+conn.execute("CREATE TABLE notify_log_new (rule_id INTEGER NOT NULL,"
+             " tweet_id TEXT NOT NULL, status TEXT NOT NULL, detail TEXT,"
+             " sent_at TEXT, PRIMARY KEY (rule_id, tweet_id))")
+conn.execute("DROP TABLE notify_log")
+conn.execute("ALTER TABLE notify_log_new RENAME TO notify_log")
+conn.commit()
+conn.close()
+# shop には前の節のルールも残っているので、件数は「1件以上」で見る
+n_old, spy_old = run([post(9100, "限定です")], sn="shop")
+check("matched 列が無い古いDBでも鳴る", n_old >= 1, f"{n_old}件")
+conn = db.get_conn()
+rec_old = notify.recent(conn, 5)
+conn.close()
+check("古いDBでも一覧は出る（当たったワードは空）",
+      rec_old and rec_old[0].get("matched") == "",
+      str(rec_old[0].get("matched")) if rec_old else "なし")
+
+# マイグレーション10を流すと列が戻り、以後は記録される
+db.init_db()
+n_new, _ = run([post(9101, "セールです")], sn="shop")
+check("マイグレーション後は記録が戻る",
+      n_new >= 1 and matched_of(9101, rid9) == "セール",
+      str(matched_of(9101, rid9)))
+
+# ---------------------------------------------------------------------
+print("\n== [10] 全部含むときだけ鳴らす（AND・v71） ==")
+#
+# 既定は OR のまま。「です」のような短い語を混ぜると OR では
+# 丁寧語の投稿すべてに当たるので、絞りたいときに AND を選ぶ。
+
+# 判定そのもの（当たらないときは None。空配列＝全投稿と区別する）
+check("AND: 全部あれば鳴る",
+      notify.rule_hits("Beatportのセールです", ["Beatport", "セール"],
+                       match_all=True) == ["Beatport", "セール"])
+check("AND: 1語でも欠ければ鳴らない",
+      notify.rule_hits("セールです", ["Beatport", "セール"],
+                       match_all=True) is None)
+check("OR: 1語あれば鳴る（既定）",
+      notify.rule_hits("セールです", ["Beatport", "セール"]) == ["セール"])
+check("どちらでも、当たらなければ None",
+      notify.rule_hits("こんにちは", ["Beatport"], match_all=True) is None
+      and notify.rule_hits("こんにちは", ["Beatport"]) is None)
+check("ワード無しは AND でも全投稿",
+      notify.rule_hits("なんでもない投稿", [], match_all=True) == [])
+check("AND でも大文字小文字は区別しない",
+      notify.rule_hits("BEATPORT SALE", ["beatport", "sale"],
+                       match_all=True) == ["beatport", "sale"])
+
+# 巡回に乗せて確かめる
+# 専用のアカウント名で作る。他の節のルールが混ざると件数で見られない
+rid_and = add_rule(sn="andshop", kw="Beatport, セール", msg="AND",
+                   born=(NOW - timedelta(hours=2)).isoformat())
+conn = db.get_conn()
+conn.execute("UPDATE notify_rules SET match_all=1 WHERE id=?", (rid_and,))
+conn.commit()
+conn.close()
+
+n, spy = run([post(9200, "セールです", sn="andshop")], sn="andshop")
+check("ANDのルールは片方だけでは鳴らない", n == 0, f"{n}件")
+
+n, spy = run([post(9201, "Beatportでセール中", sn="andshop")], sn="andshop")
+check("ANDのルールは全部そろえば鳴る", n == 1, f"{n}件")
+check("当たったワードは両方残る", matched_of(9201, rid_and) == "Beatport/セール",
+      str(matched_of(9201, rid_and)))
+check("n8n へ当たり方も渡す",
+      spy.calls and spy.calls[0][1]["rule"]["match"] == "all",
+      str(spy.calls[0][1]["rule"].get("match")) if spy.calls else "")
+
+# 既存のルールの意味を変えない（移行で勝手に AND にならないこと）
+conn = db.get_conn()
+row = conn.execute("SELECT match_all FROM notify_rules WHERE id=?",
+                   (rid9,)).fetchone()
+conn.close()
+check("**前からあるルールは OR のまま**", row["match_all"] == 0,
+      str(row["match_all"]))
+n, spy = run([post(9202, "セールだけの投稿")], sn="shop")
+check("前からあるルールは1語で鳴る", n >= 1, f"{n}件")
+
+# **列が無い古いDBを昇格しても、前からあるルールの意味は変わらない。**
+# 検査用DBは SCHEMA から作られるので match_all が最初からある＝
+# マイグレーション11が走らない。ここだけは古い形に戻してから流す
+# （実際に動いているDBはこの経路を通る）。
+conn = db.get_conn()
+conn.execute("""CREATE TABLE notify_rules_old (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, screen_name TEXT NOT NULL,
+    keywords TEXT NOT NULL DEFAULT '', message TEXT NOT NULL DEFAULT '',
+    webhook_url TEXT NOT NULL, skip_rt INTEGER NOT NULL DEFAULT 1,
+    enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT, last_fired_at TEXT,
+    fire_count INTEGER NOT NULL DEFAULT 0)""")
+conn.execute("INSERT INTO notify_rules_old (screen_name, keywords, message,"
+             " webhook_url, created_at) VALUES ('oldshop','Beatport, セール',"
+             "'古いルール','https://n8n.example.test/webhook/old',?)",
+             ((NOW - timedelta(hours=2)).isoformat(),))
+conn.execute("DROP TABLE notify_rules")
+conn.execute("ALTER TABLE notify_rules_old RENAME TO notify_rules")
+conn.commit()
+old_id = conn.execute("SELECT id FROM notify_rules WHERE screen_name='oldshop'"
+                      ).fetchone()["id"]
+cols = {r["name"] for r in conn.execute("PRAGMA table_info(notify_rules)")}
+conn.close()
+check("（下準備）古い形のDBには match_all が無い", "match_all" not in cols,
+      str(sorted(cols)))
+
+db.init_db()                       # マイグレーション11
+
+conn = db.get_conn()
+row = conn.execute("SELECT match_all, keywords FROM notify_rules WHERE id=?",
+                   (old_id,)).fetchone()
+conn.close()
+check("昇格しても前からあるルールは OR のまま", row["match_all"] == 0,
+      str(row["match_all"]))
+check("昇格でワードも消えない", row["keywords"] == "Beatport, セール",
+      str(row["keywords"]))
+n_old2, _ = run([post(9300, "セールやってます", sn="oldshop")], sn="oldshop")
+check("昇格した古いルールは1語で鳴る（意味が変わらない）", n_old2 == 1,
+      f"{n_old2}件")
+
+# 画面から保存できる
+import web                                                # noqa: E402
+cl = web.app.test_client()
+r = cl.post("/api/notify/save", data={
+    "screen_name": "other", "keywords": "新作, 予約", "message": "AND画面",
+    "webhook_url": "https://n8n.example.test/webhook/and",
+    "match_all": "1", "enabled": "1"})
+check("画面から AND で保存できる", r.get_json().get("ok"), str(r.get_json()))
+conn = db.get_conn()
+saved = conn.execute("SELECT match_all, keywords FROM notify_rules"
+                     " ORDER BY id DESC LIMIT 1").fetchone()
+conn.close()
+check("保存した内容が AND になっている",
+      saved["match_all"] == 1 and saved["keywords"] == "新作, 予約",
+      f"{saved['match_all']} / {saved['keywords']}")
+
+# チェックを外せば OR に戻る（チェックボックスは送られないと 0）
+conn = db.get_conn()
+last_id = conn.execute("SELECT MAX(id) FROM notify_rules").fetchone()[0]
+conn.close()
+r = cl.post("/api/notify/save", data={
+    "id": str(last_id), "screen_name": "other", "keywords": "新作, 予約",
+    "message": "AND画面", "enabled": "1"})          # match_all を送らない
+check("チェックを外すと OR に戻る", r.get_json().get("ok"), str(r.get_json()))
+conn = db.get_conn()
+back = conn.execute("SELECT match_all FROM notify_rules WHERE id=?",
+                    (last_id,)).fetchone()
+conn.close()
+check("OR に戻っている", back["match_all"] == 0, str(back["match_all"]))
+
+# 画面にも当たり方が出る（編集で読み戻せること）
+h = cl.get("/manage").get_data(as_text=True)
+check("一覧に当たり方の札が出る", "どれか1つ" in h or "全部含む" in h)
+check("編集用の値を data- で持っている", 'data-keywords="' in h
+      and 'data-matchall="' in h)
+
 print()
 if fails:
     print(f"=== 失敗 {len(fails)}件: {fails} ===")

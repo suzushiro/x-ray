@@ -1,7 +1,7 @@
 {
   "name": "x-ray-style",
   "private": true,
-  "version": "69.0.0",
+  "version": "71.0.0",
   "description": "X-Ray の見た目（Tailwind CSS）を作るためだけの設定。サーバ側では使わない。生成物 app/static/app.css はコミット済みなので、見た目を直すときだけ npm i してビルドする。",
   "scripts": {
     "css": "tailwindcss -i app/assets/app.css -o app/static/app.css --minify",

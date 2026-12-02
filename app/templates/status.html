@@ -108,13 +108,14 @@
         <h2 style="font-size:15px;margin-bottom:10px">通知（n8n → Discord）</h2>
         <div class="st-scroll">
             <table class="st-table">
-                <tr><th>時刻</th><th>結果</th><th>対象</th><th>送った文</th>
-                    <th>詳細</th></tr>
+                <tr><th>時刻</th><th>結果</th><th>対象</th><th>当たったワード</th>
+                    <th>送った文</th><th>詳細</th></tr>
                 {% for n in notify_log %}
                 <tr>
                     <td>{{ (n.sent_at or '')[:19].replace('T', ' ') }}</td>
                     <td class="{{ 'ok' if n.status == 'ok' else 'error' }}">{{ n.status }}</td>
                     <td>@{{ n.screen_name or '(削除済み)' }}</td>
+                    <td>{{ n.matched or '—' }}</td>
                     <td>{{ n.message or '' }}</td>
                     <td class="muted">{{ n.detail or '' }}</td>
                 </tr>

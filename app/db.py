@@ -70,6 +70,7 @@ SCHEMA = [
         message TEXT NOT NULL DEFAULT '',   -- Discordへ送る固定文
         webhook_url TEXT NOT NULL,          -- n8n の受け口。**秘密情報**
         skip_rt INTEGER NOT NULL DEFAULT 1, -- リポストでは鳴らさない
+        match_all INTEGER NOT NULL DEFAULT 0, -- 1ならワードを全部含むときだけ
         enabled INTEGER NOT NULL DEFAULT 1,
         created_at TEXT,                    -- これより前の投稿では鳴らさない
         last_fired_at TEXT,
@@ -82,6 +83,7 @@ SCHEMA = [
         tweet_id TEXT NOT NULL,
         status TEXT NOT NULL,               -- sending / ok / error
         detail TEXT,
+        matched TEXT NOT NULL DEFAULT '',   -- 当たったワード（なぜ鳴ったか）
         sent_at TEXT,
         -- **同じ投稿で二度鳴らさないための要。**
         -- 送る前にここへ行を作り、作れなかったら送らない。
@@ -402,6 +404,29 @@ def _m9(conn):
     )""")
 
 
+def _m10(conn):
+    """
+    「なぜ鳴ったか」を記録する（v70）。
+
+    どのワードに当たって送ったのかが残っていないと、
+    「ワードと関係なく飛んでいる気がする」を**確かめる手段が無い**。
+    記録さえあれば、設定の勘違いなのか取りこぼしなのかが分かる。
+    ワード無しのルール（＝全投稿が対象）は「全投稿」と入る。
+    """
+    add_column(conn, "notify_log", "matched", "TEXT NOT NULL DEFAULT ''")
+
+
+def _m11(conn):
+    """
+    ワードの当たり方を選べるようにする（v71）。
+
+    既定は 0（どれか1つ＝OR）。**既存のルールの意味を変えない**ための 0。
+    「です」のような短い語を混ぜると OR では全部に当たるので、
+    「全部含むとき」を選べるようにした。
+    """
+    add_column(conn, "notify_rules", "match_all", "INTEGER NOT NULL DEFAULT 0")
+
+
 MIGRATIONS = [
     (1, "accounts に profile_image_url", _m1),
     (2, "tweets に video_json / reply_to_tweet_id /"
@@ -413,6 +438,8 @@ MIGRATIONS = [
     (7, "X側のミュート表 muted_accounts を追加（v61）", _m7),
     (8, "accounts に is_target / archived_at（監視をやめても残す・v66）", _m8),
     (9, "n8n通知の notify_rules / notify_log を追加（v68）", _m9),
+    (10, "notify_log に matched（当たったワード）を追加（v70）", _m10),
+    (11, "notify_rules に match_all（ワードを全部含む）を追加（v71）", _m11),
 ]
 
 

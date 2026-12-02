@@ -51,10 +51,19 @@
         <span>Storage</span></a>
 
     {# 状態は「いま動いているか」なので脈の線。歯車は設定の印なので
-       管理に譲る（上のメニューに歯車が2つ並んで紛らわしかった）。 #}
-    <a href="/status" title="Status" aria-label="Status"
+       管理に譲る（上のメニューに歯車が2つ並んで紛らわしかった）。
+
+       異常のときだけ赤い丸を重ねる。狭い画面ではヘッダーの稼働バーを
+       隠すので、**ここが唯一の合図**になる。読み上げにも伝わるよう
+       aria-label を変える。 #}
+    {% set alert_level = nav_alert() %}
+    <a href="/status" title="Status{% if alert_level %}（異常あり）{% endif %}"
+       aria-label="Status{% if alert_level %} — 異常あり{% endif %}"
        class="{% if active_page == 'status' %}active{% endif %}">
         {{ icon('<path d="M3 12h3.5l2-6 3.5 12 2.5-7 1.5 3H21"/>') }}
+        {# クラス名は組み立てない。繋げて作ると検査もJSも掴めなくなる #}
+        {% if alert_level %}<i aria-hidden="true"
+            class="nav-badge {% if alert_level == 'warn' %}nav-badge-warn{% endif %}"></i>{% endif %}
         <span>Status</span></a>
 
     {# 管理（設定）。上のメニューから左レールへ移した #}
