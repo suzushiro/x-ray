@@ -880,6 +880,35 @@ def clear_next_run(conn, who):
     conn.commit()
 
 
+def clear_login_backoff(conn, message="取得できました"):
+    """
+    ログイン失敗の連続を切る。切った回数を返す（もともと0なら0）。
+
+    401/checkpoint が続くと巡回はバックオフに入り、最大24時間
+    Instagram を叩かなくなる。**解除の条件は「取得が1回通った」ことだけ**
+    なので、通ったと分かった側がここを呼ぶ。呼ぶのは3箇所:
+
+      - 巡回中に1件でも取れたとき（ig_scraper）
+      - クッキーを入れ直して検証に通ったとき（import_cookies）
+      - ログインし直して検証に通ったとき（make_session）
+
+    下2つが呼んでいなかったため、「セッションは直したのに画面は
+    止まったまま、次の巡回まで半日待つ」が実際に起きた。
+
+    「次回の巡回予定」も消す。残っていると表示だけが待機中のままになる。
+    """
+    n = consecutive_failures(conn, LOGIN_LOG_NAME, ("login_error",))
+    if not n:
+        return 0
+    log_scrape(conn, LOGIN_LOG_NAME, "login_ok", 0, 0, message)
+    try:
+        clear_next_run(conn, "scrape")
+    except Exception:
+        pass
+    conn.commit()
+    return n
+
+
 def get_next_run(conn, who):
     """次回予定時刻（aware datetime）。未記録なら None。"""
     row = conn.execute(

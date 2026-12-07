@@ -99,8 +99,8 @@ def test_verify_no_test_login():
     """
     print("\n[3] test_login() を呼ばない（廃止されたエンドポイント）")
     tmp = tempfile.mkdtemp()
-    make_session_file(tmp, "sciclone_ai")
-    igs = with_env(IG_RAY_SESSIONS=tmp, IG_RAY_LOGIN_USER="sciclone_ai",
+    make_session_file(tmp, "ig_login_dummy")
+    igs = with_env(IG_RAY_SESSIONS=tmp, IG_RAY_LOGIN_USER="ig_login_dummy",
                    IG_RAY_PROXY=None)
     called, restore = _trap_test_login()
     try:

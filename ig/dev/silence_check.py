@@ -440,7 +440,7 @@ def test_scraper_wiring():
     # 連続を切るのは「実際に1件取れたとき」。ログインできただけでは切らない
     # （v4.19 から検証は通信しないので、ログイン成功＝取得成功ではない）
     loop = src[j:]
-    check("取得できたら連続を切る", '"login_ok"' in loop and
+    check("取得できたら連続を切る", 'db.clear_login_backoff(' in loop and
           'result["status"] in ("ok", "ok_degraded")' in loop)
 
     # 長文のエラーを画面にそのまま流さない
@@ -454,6 +454,79 @@ def test_scraper_wiring():
     check("空でも落ちない", igs._login_error_summary(None))
 
 
+def test_recovery_paths():
+    """
+    **セッションを直した側も待機を解除するか（v74）。**
+
+    経緯: checkpoint_required で3回続けて失敗し、巡回は最大24時間の
+    バックオフに入った。クッキーを入れ直して検証にも通ったのに、
+    解除の条件が「取得が1回成功したこと」だけだったため、画面は
+    「42時間 取得できていません」のまま、次の巡回まで半日待つ状態に
+    なった。手で1回 ig-scrape を流して初めて戻る、という作りだった。
+
+    直った、と**分かった側**が解除する。呼ぶのは3箇所（巡回・クッキー
+    取り込み・ログインし直し）で、同じ関数を通す（別々に書くとズレる）。
+    """
+    print("\n[8] セッションを直したら待機も解除する")
+    tmp = tempfile.mkdtemp()
+    path = os.path.join(tmp, "t.db")
+    fresh(IG_RAY_DB=path, IG_RAY_CACHE=tmp)
+    import db
+    c = db.connect(path)
+    db.init_db(c)
+    N = db.LOGIN_LOG_NAME
+
+    check("止まっていなければ何もしない", db.clear_login_backoff(c) == 0)
+    check("余計な行を足さない",
+          c.execute("SELECT COUNT(*) FROM scrape_log").fetchone()[0] == 0)
+
+    for _ in range(3):
+        db.log_scrape(c, N, "login_error", 0, 0, "checkpoint_required")
+    db.set_next_run(c, "scrape", 86400)
+    c.commit()
+    check("（下準備）3回続いて待機中",
+          db.consecutive_failures(c, N, ("login_error",)) == 3
+          and db.get_next_run(c, "scrape") is not None)
+
+    n = db.clear_login_backoff(c, "クッキーを入れ直して検証に通りました")
+    check("解除した回数を返す", n == 3, str(n))
+    check("連続が切れている",
+          db.consecutive_failures(c, N, ("login_error",)) == 0)
+    check("次回予定も消える（表示だけ待機中にしない）",
+          db.get_next_run(c, "scrape") is None)
+    row = c.execute("SELECT status, message FROM scrape_log"
+                    " ORDER BY id DESC LIMIT 1").fetchone()
+    check("理由が残る（なぜ解除されたか）",
+          row["status"] == "login_ok"
+          and "クッキー" in (row["message"] or ""), str(dict(row)))
+    c.close()
+
+    # 3つの入口が全部この関数を通っているか
+    # **定義があるだけでは通さない。** 実際に呼んでいる行を見る
+    # （import_cookies は薄い包みを1つ挟むので、その呼び出しを数える）。
+    app = os.path.join(os.path.dirname(__file__), "..", "app")
+    for name, where, call in (
+            ("import_cookies.py", "クッキー取り込み", "_clear_login_backoff()"),
+            ("make_session.py", "ログインし直し", "db.clear_login_backoff("),
+            ("ig_scraper.py", "巡回", "db.clear_login_backoff(")):
+        src = open(os.path.join(app, name), encoding="utf-8").read()
+        calls = [l for l in src.splitlines()
+                 if call in l and not l.lstrip().startswith(("def ", "#"))]
+        check(f"{where}が解除を呼ぶ", len(calls) >= 1, str(calls))
+
+    # **検証に落ちたときに解除してはいけない。** 落ちたまま解除すると
+    # 叩き続けて制限が延びる（バックオフの意味が無くなる）。
+    src = open(os.path.join(app, "import_cookies.py"), encoding="utf-8").read()
+    tail = src[src.find("def main("):]
+    i = tail.find("_clear_login_backoff()")
+    check("クッキー取り込みは検証に通ったときだけ解除する",
+          i > 0 and "if ok:" in tail[max(0, i - 120):i], tail[max(0, i-120):i][-60:])
+    src = open(os.path.join(app, "make_session.py"), encoding="utf-8").read()
+    i = src.find("clear_login_backoff(")
+    check("ログインし直しも検証に通ったときだけ解除する",
+          i > 0 and "if ok:" in src[max(0, i - 400):i])
+
+
 def test_compose_passthrough():
     """
     **config.env() で読む名前が compose に無ければ、.env に書いても届かない。**
@@ -462,7 +535,7 @@ def test_compose_passthrough():
     追加した設定を compose に書き忘れると、既定値のまま黙って動き続ける
     （v4.3 まで IG_RAY_EXPECT_EGRESS_IP がこれで届いていなかった）。
     """
-    print("\n[8] compose への受け渡し")
+    print("\n[9] compose への受け渡し")
     # X-Ray に取り込んだので compose はひとつ上（リポジトリのルート）にある
     root = os.path.join(os.path.dirname(__file__), "..", "..")
     compose = open(os.path.join(root, "docker-compose.yml"),
@@ -550,6 +623,7 @@ def main():
     # test_last_update_is_honest()
     test_backoff_actually_skips()
     test_scraper_wiring()
+    test_recovery_paths()
     test_compose_passthrough()
 
     print("\n" + "=" * 50)

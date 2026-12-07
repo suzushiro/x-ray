@@ -93,6 +93,25 @@ def main():
     os.chmod(session_file, 0o600)
     print(f"保存しました: {session_file}")
     print("（このファイルはパスワード同等の価値があります。取り扱い注意）")
+
+    # 通ったのなら、巡回の待機も解除する。
+    # ここを呼ばないと「セッションは直したのに次の巡回まで止まったまま」になる。
+    if ok:
+        try:
+            import db
+            conn = db.connect()
+            try:
+                n = db.clear_login_backoff(
+                    conn, "ログインし直して検証に通りました")
+                if n:
+                    print(f"ログイン失敗の連続（{n}回）を解除しました。"
+                          "次の巡回から通常どおり取得します。")
+            finally:
+                conn.close()
+        except Exception as e:
+            print(f"※ 待機の解除に失敗しました（巡回は次の成功で自動的に戻ります）"
+                  f": {type(e).__name__}: {e}")
+
     return 0 if ok else 1
 
 

@@ -360,6 +360,45 @@ def _check_sessionid_shape(cookies):
         print("     開発者ツールで sessionid の値を選び直してください。")
 
 
+def _clear_login_backoff():
+    """
+    セッションが直ったので、ログイン失敗の連続を切る。
+
+    **なぜ要るか。** 401/checkpoint が続くと巡回はバックオフに入り、
+    最大24時間 Instagram を叩かなくなる。解除の条件は「取得が1回成功した」
+    ことだけなので、**クッキーを入れ直しただけでは待機したまま**だった。
+    実際、checkpoint を解除してクッキーも直したのに、画面は「42時間
+    取得できていません」のまま、次の巡回まで半日待つ状態になった。
+
+    ここで検証に通ったということは、**巡回と同じ経路（get_posts の
+    1ページ目）で実際に引けた**ということ。待たせる理由はもう無い。
+
+    DBが無い・書けない場合でも黙って諦める。セッションの保存は
+    もう済んでいるので、ここで落ちても失うものはない。
+    """
+    try:
+        import db
+    except Exception:
+        return
+    conn = None
+    try:
+        conn = db.connect()
+        n = db.clear_login_backoff(
+            conn, "クッキーを入れ直して検証に通りました")
+        if n:
+            print(f"ログイン失敗の連続（{n}回）を解除しました。"
+                  "次の巡回から通常どおり取得します。")
+    except Exception as e:
+        print(f"※ 待機の解除に失敗しました（巡回は次の成功で自動的に戻ります）"
+              f": {type(e).__name__}: {e}")
+    finally:
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
 def main():
     ap = argparse.ArgumentParser(
         description="ブラウザのクッキーから insta-ray 用セッションを作る")
@@ -468,6 +507,9 @@ def main():
     L.save_session_to_file(path)
     os.chmod(path, 0o600)
     print(f"保存しました: {path}")
+
+    if ok:
+        _clear_login_backoff()
     if (config.env("LOGIN_USER", "") or "") != user:
         print(f"※ .env の IG_RAY_LOGIN_USER を '{user}' にすると巡回で使われます。")
     return 0

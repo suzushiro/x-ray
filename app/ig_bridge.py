@@ -45,6 +45,38 @@ IG_CACHE_DIR = os.environ.get("IG_CACHE_DIR", "").strip()
 _DB_NAMES = ("ig_ray.db", "insta_ray.db")
 
 
+def _looks_like_ig_db(path):
+    """
+    そのファイルが**本物のIGのDBか**。中身を見て決める。
+
+    名前だけで選ぶと、**0バイトのファイルが1つ置かれるだけで
+    IGの投稿が全部消えて見える**。_DB_NAMES は新しい名前を優先するので、
+    `ig_ray.db` という空ファイルが本物の `insta_ray.db` を覆い隠す。
+    しかも画面には「DBが無い」とも出ず、ただ0件になる（実際にやった）。
+
+    開くときは **mode=ro**。ふつうに connect すると、無いパスに
+    空のDBを**作ってしまう**（この事故の原因そのもの）。
+    """
+    try:
+        if os.path.getsize(path) == 0:
+            return False
+        # **mode=rw であって ro ではない。** 無いパスでも作らないのは同じだが、
+        # ro は WAL のDBで -shm を作れず「開けない」で落ちることがある
+        # （compose で :ro マウントを禁じているのと同じ理由）。
+        # ro にすると、**本物のDBを「IGのDBではない」と誤判定して飛ばす**。
+        conn = sqlite3.connect(f"file:{path}?mode=rw", uri=True, timeout=2)
+        try:
+            row = conn.execute(
+                "SELECT name FROM sqlite_master"
+                " WHERE type='table' AND name='posts'").fetchone()
+            return row is not None
+        finally:
+            conn.close()
+    except Exception:
+        # 読めないものは本物でも使えない。次の候補へ
+        return False
+
+
 def _resolve_db_path(configured, cache_dir):
     """
     実際に読むDBのパスを決める。戻り値は (パス, 画面に出す理由)。
@@ -52,8 +84,14 @@ def _resolve_db_path(configured, cache_dir):
     パスが決まらなかったときだけ理由を返す。黙って無効になると
     「設定したのに出ない」の原因が画面から分からない。
     """
+    skipped = []
+
     if configured and os.path.isfile(configured):
-        return configured, ""
+        if _looks_like_ig_db(configured):
+            return configured, ""
+        # 指定されていても、中身が無ければ使えない。探索に回す
+        skipped.append(configured)
+        print(f"[!] IG: 指定の {configured} は IGのDBに見えないので使いません")
 
     # 探す場所: 指定があればその隣、無ければキャッシュの親（＝マウント先）
     roots = []
@@ -69,16 +107,27 @@ def _resolve_db_path(configured, cache_dir):
             continue
         for name in _DB_NAMES:
             cand = os.path.join(root, name)
-            if os.path.isfile(cand):
-                if configured and cand != configured:
-                    print(f"[*] IG: 指定の {configured} が無いので "
-                          f"{cand} を使います")
-                return cand, ""
+            if not os.path.isfile(cand) or cand in skipped:
+                continue
+            if not _looks_like_ig_db(cand):
+                # 空ファイルに本物を覆い隠させない。**飛ばしたことは言う**
+                skipped.append(cand)
+                print(f"[!] IG: {cand} は IGのDBに見えないので飛ばします")
+                continue
+            if configured and cand != configured:
+                print(f"[*] IG: 指定の {configured} が使えないので "
+                      f"{cand} を使います")
+            return cand, ""
 
+    hint = ""
+    if skipped:
+        hint = ("。IGのDBに見えないファイルを飛ばしました: "
+                + " / ".join(skipped))
     if configured:
         return "", (f"{configured} が見つかりません"
-                    f"（{' / '.join(_DB_NAMES)} も探しましたが見当たりません）")
-    return "", "IG_DB_PATH が未設定で、DBも自動で見つかりませんでした"
+                    f"（{' / '.join(_DB_NAMES)} も探しましたが見当たりません）"
+                    + hint)
+    return "", ("IG_DB_PATH が未設定で、DBも自動で見つかりませんでした" + hint)
 
 
 IG_DB_PATH, IG_DB_REASON = _resolve_db_path(_CONFIGURED_DB_PATH, IG_CACHE_DIR)

@@ -974,6 +974,104 @@ print("WALPOST", "caption of IGWAL" in h)
 '''], capture_output=True, env=dict(os.environ), text=True, timeout=120).stdout
 check("-shmが無くてもWALの中身まで読める", "WALPOST True" in out3, out3.strip())
 
+# ---------------------------------------------------------------------------
+print("\n== [9] 空のDBに本物を覆い隠させない（v74） ==")
+#
+# DBの候補は ig_ray.db → insta_ray.db の順に見る（ig-ray が改名したが、
+# 既存DBは旧名のまま使い続けるため両方を探す）。ところが**名前だけ**で
+# 選んでいたので、**0バイトの ig_ray.db が1つ置かれるだけで本物の
+# insta_ray.db が覆い隠され、IGの投稿が全部消えて見えた**。
+# しかも画面には「DBが無い」とも出ず、ただ0件になる。実際にやった:
+# 読み取りのつもりで叩いた sqlite3.connect() が空ファイルを作った。
+
+import importlib                                             # noqa: E402
+
+probe = os.path.join(BASE, "probe")
+os.makedirs(probe, exist_ok=True)
+real = os.path.join(probe, "insta_ray.db")
+real_src = IG_DB
+shutil.copy(IG_DB, real)
+empty = os.path.join(probe, "ig_ray.db")
+
+_env = dict(os.environ)
+
+
+def resolve(configured=""):
+    """その設定で ig_bridge がどのDBを選ぶか。"""
+    os.environ["IG_DB_PATH"] = configured
+    os.environ["IG_CACHE_DIR"] = os.path.join(probe, "cache")
+    import ig_bridge as b
+    importlib.reload(b)
+    return b.IG_DB_PATH, b.IG_DB_REASON
+
+
+got, _ = resolve()
+check("ふつうは見つかる", got == real, got)
+
+open(empty, "w").close()                       # 0バイトの新名ファイル
+got, _ = resolve()
+check("空のファイルは飛ばして本物を選ぶ", got == real, got)
+
+# 中身はあるが別物（IGのDBではない）ファイルも飛ばす
+os.remove(empty)
+c = sqlite3.connect(empty)
+c.execute("CREATE TABLE memo (id INTEGER)")
+c.commit()
+c.close()
+got, _ = resolve()
+check("posts が無いDBも飛ばす", got == real, got)
+
+# 指定した先が空のときも、黙って0件にせず本物に回る
+got, reason = resolve(empty)
+check("IG_DB_PATH の指定先が空でも本物に回る", got == real, got)
+
+# 本物が無く空だけのときは、**理由を言う**（黙って0件にしない）
+os.remove(real)
+got, reason = resolve()
+check("本物が無ければ空は使わない", got == "", got)
+check("飛ばしたことを画面に出す",
+      "飛ばしました" in reason and "ig_ray.db" in reason,
+      reason)
+
+# 読むだけでファイルを作らない（事故の原因そのもの）。
+# 無い名前を**候補の並びに入れて**確かめる（指定だけだと isfile で弾かれ、
+# 判定そのものを通らないので検査にならない）。
+gone = os.path.join(probe, "nowhere.db")
+resolve(gone)
+check("解決の過程でDBを作らない", not os.path.exists(gone))
+probe2 = os.path.join(BASE, "probe2")
+os.makedirs(probe2, exist_ok=True)
+shutil.copy(real_src, os.path.join(probe2, "insta_ray.db"))
+os.environ["IG_CACHE_DIR"] = os.path.join(probe2, "cache")
+os.environ["IG_DB_PATH"] = ""
+import ig_bridge as _b
+importlib.reload(_b)
+check("探索で ig_ray.db を作らない",
+      not os.path.exists(os.path.join(probe2, "ig_ray.db")))
+check("判定そのものがファイルを作らない",
+      _b._looks_like_ig_db(os.path.join(probe2, "nothing.db")) is False
+      and not os.path.exists(os.path.join(probe2, "nothing.db")))
+
+# **WAL が残っていて -shm が無いDBを「IGのDBではない」と誤判定しない。**
+# mode=ro で開くと -shm を作れず落ちる。本物を飛ばすほうが被害が大きい。
+wal = os.path.join(probe2, "insta_ray.db")
+cw = sqlite3.connect(wal)
+cw.execute("PRAGMA journal_mode=WAL")
+cw.execute("INSERT INTO posts (shortcode, owner_username, caption, date_utc,"
+           " fetched_at) VALUES ('IGWALX','ig_artist','x',"
+           "'2026-11-19T05:00:00+00:00','2026-11-19T05:00:00+00:00')")
+cw.commit()
+os.close(os.open(wal, os.O_RDONLY))          # -shm を消すために接続は閉じない
+check("（下準備）-wal が残っている", os.path.exists(wal + "-wal"))
+for ext in ("-shm",):
+    if os.path.exists(wal + ext):
+        os.remove(wal + ext)
+check("WAL が残っていても IGのDB と判定する", _b._looks_like_ig_db(wal) is True)
+cw.close()
+
+os.environ.clear()
+os.environ.update(_env)
+
 shutil.rmtree(BASE, ignore_errors=True)
 print("\n" + ("=== 全て通過 ===" if not fails
              else f"=== 失敗 {len(fails)}件: {fails} ==="))

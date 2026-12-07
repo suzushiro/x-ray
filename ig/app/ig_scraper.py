@@ -1154,11 +1154,7 @@ def main():
         if result["status"] in ("ok", "ok_degraded") and not login_ok_logged:
             login_ok_logged = True
             try:
-                if db.consecutive_failures(conn, db.LOGIN_LOG_NAME,
-                                           ("login_error",)):
-                    db.log_scrape(conn, db.LOGIN_LOG_NAME, "login_ok", 0, 0,
-                                  "取得できました")
-                    conn.commit()
+                db.clear_login_backoff(conn, "取得できました")
             except Exception:
                 pass
 
