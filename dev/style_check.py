@@ -216,10 +216,42 @@ for name, block in (("ライト", light), ("ダーク", dark)):
             ("--c-on-accent", "--c-accent", 4.5, "ボタンの文字"),
             ("--c-ok", "--c-surface", 3.0, "成功の色"),
             ("--c-warn", "--c-surface", 3.0, "注意の色"),
-            ("--c-danger", "--c-surface", 3.0, "失敗の色")):
+            ("--c-danger", "--c-surface", 3.0, "失敗の色"),
+            # スレッドのかぎ線は文字ではないので4.5は要らないが、
+            # **枠(--c-line)と同じ濃さだと背景に溶けて読めない**。
+            # 1.27:1 で実際に「線がどこを指しているか分からない」と言われた
+            ("--c-thread", "--c-surface", 1.6, "スレッドのかぎ線")):
         if fg in t and bg in t:
             r = ratio(t[fg], t[bg])
             check(f"{name}: {what} {limit}:1 以上", r >= limit, f"{r:.1f}:1")
+
+# ---------------------------------------------------------------------
+print("\n== スレッドのかぎ線 ==")
+#
+# 自己リプライをぶら下げる線。もとは左脇に浮いた短い縦線で、
+# **どちらの投稿にも触れていない**ため何を指しているのか分からなかった。
+# 親の下端から降りて返信へ曲がって入る「かぎ線」であること。
+
+css_src = (HERE / ".." / "app" / "assets" / "app.css").read_text()
+m = re.search(r"\.reply-connector\s*\{(.+?)\}", css_src, re.S)
+conn = m.group(1) if m else ""
+check("かぎ線の定義がある", bool(conn))
+check("縦に降りる辺がある", "border-left" in conn)
+check("返信へ曲がる辺がある", "border-bottom" in conn, "横棒が無いと浮いた縦線に戻る")
+check("曲がり角が丸い", "border-bottom-left-radius" in conn)
+# 親カードに食い込ませる（負の top）。離すと「ぶら下がり」に見えない
+mt = re.search(r"top:\s*(-?\d+)px", conn)
+check("親カードに届いている（topが負）", bool(mt) and int(mt.group(1)) < 0,
+      mt.group(1) + "px" if mt else "指定なし")
+# 右端が返信カードの左端まで届くこと: left の絶対値 <= width
+ml = re.search(r"left:\s*(-?\d+)px", conn)
+mw = re.search(r"width:\s*(\d+)px", conn)
+check("返信カードに届いている（幅が左へのずらし以上）",
+      bool(ml and mw) and int(mw.group(1)) >= abs(int(ml.group(1))),
+      f"left={ml.group(1) if ml else '?'} width={mw.group(1) if mw else '?'}")
+for theme, block in (("ライト", light), ("ダーク", dark)):
+    check(f"{theme}: かぎ線の色が定義されている",
+          "--c-thread" in tokens(block))
 
 # ---------------------------------------------------------------------
 print("\n== 作り直し方が書いてあるか ==")

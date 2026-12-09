@@ -29,6 +29,8 @@
     --c-surface: #f6f4ee;
     --c-surface-2: #e8e5db;
     --c-line: #ddd9cc;
+    /* スレッドのかぎ線。枠(--c-line)より一段濃く、文字(--c-dim)より淡い */
+    --c-thread: #c2bca9;
     --c-ink: #1c1b17;
     --c-dim: #6b675e;
     /* 強調は色ではなく濃さ。押せるものは地と同じ墨色で塗る */
@@ -53,6 +55,7 @@
     --c-surface: #1b1a15;
     --c-surface-2: #272520;
     --c-line: #302d25;
+    --c-thread: #4a463b;
     --c-ink: #ece8dd;
     --c-dim: #938d80;
     --c-accent: #ece8dd;
@@ -418,12 +421,31 @@
     }
     .tweet:hover { border-color: color-mix(in srgb, var(--c-dim) 40%, var(--c-line)); }
 
-    /* 自己リプライはぶら下げる */
-    .tweet.self-reply { @apply relative mt-1.5 ml-8; }
+    /* 自己リプライはぶら下げる。
+       以前は左脇に短い縦線を置くだけだったが、**どちらの投稿にも
+       触れていない浮いた線**なので、何を指しているのか分からなかった。
+       親の下端から降りて、返信の方へ曲がって入る「かぎ線」にする。 */
+    .tweet.self-reply { @apply relative mt-2.5 ml-8; }
     .reply-connector {
-        @apply absolute w-0.5;
-        left: -18px; top: -14px; height: 26px;
-        background: var(--c-line);
+        @apply absolute pointer-events-none;
+        /* 上は親カードの枠に少し食い込ませ、右は返信カードの左端まで。
+           どちらにも接していないと「ぶら下がり」に見えない。 */
+        left: -20px; top: -12px; width: 20px; height: 30px;
+        /* 枠線と同じ濃さだと背景に溶ける（「分かりづらい」の半分はこれ）。
+           枠より一段はっきりさせて、線として読めるようにする。 */
+        border-left: 2px solid var(--c-thread);
+        border-bottom: 2px solid var(--c-thread);
+        border-bottom-left-radius: 10px;
+    }
+    /* 曲がった先に小さな点。線の終点が返信を指していることを示す */
+    .reply-connector::after {
+        content: ""; @apply absolute rounded-full;
+        right: -3px; bottom: -3px; width: 6px; height: 6px;
+        background: var(--c-thread);
+    }
+    .tweet.self-reply:hover .reply-connector,
+    .tweet.self-reply:hover .reply-connector::after {
+        border-color: var(--c-dim); background-color: var(--c-dim);
     }
 
     /* リポスト。左の帯で区別する */
