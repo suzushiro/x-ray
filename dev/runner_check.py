@@ -44,7 +44,7 @@ st, p, f, note = run_all.verdict(
     "OK  a\nNG  b\n=== 失敗 1件: ['b'] ===\n", 1)
 check("失敗件数を読める", (st, f) == ("fail", 1), f"{st} {f}")
 
-# 「PASS n / FAIL n」形式（ig/dev 配下）
+# 「PASS n / FAIL n」形式（ig-app/dev 配下）
 st, p, f, note = run_all.verdict("PASS 12 / FAIL 0\n", 0)
 check("PASS/FAIL 形式を読める", (st, p, f) == ("ok", 12, 0), f"{st} {p} {f}")
 st, p, f, note = run_all.verdict("PASS 10 / FAIL 2\n", 1)

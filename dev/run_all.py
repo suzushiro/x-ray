@@ -15,7 +15,7 @@
 - `dev/` 配下は `DB_PATH` など8個の環境変数と `seed_dummy.py` を
   先に用意しないと落ちる。用意を忘れると
   「no such table: tweets」という、変更とは無関係な失敗に見える
-- `ig/dev/` 配下は自己完結だが、合否の文言が `PASS n / FAIL n` で
+- `ig-app/dev/` 配下は自己完結だが、合否の文言が `PASS n / FAIL n` で
   `dev/` 側の `=== 全て通過 ===` と違う
 - スイート名を手で並べて回していたので、**追加したスイートが漏れた**
   （`.js` の2本は長い間一度も走っていなかった）
@@ -28,7 +28,7 @@
 
 - ファイル名は `*_check.py` か `*_check.js`。置けば自動で拾われる
 - 最後に `=== 全て通過 ===` か `=== 失敗 N件: [...] ===` を出す
-  （`ig/dev/` 配下の `PASS n / FAIL n` 形式も読む）
+  （`ig-app/dev/` 配下の `PASS n / FAIL n` 形式も読む）
 - 成功なら終了コード0
 - `dev/` 配下の Python スイートは、**環境とフィクスチャをこのランナーが
   用意する**前提でよい。1スイートにつき使い捨てのディレクトリを作って
@@ -47,7 +47,7 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-IG_DEV = os.path.join(ROOT, "ig", "dev")
+IG_DEV = os.path.join(ROOT, "ig-app", "dev")
 
 # dev/ 配下の Python スイートが前提にしている環境。
 # 以前は README を見ながら手で export していた。
@@ -69,7 +69,7 @@ def discover(patterns):
             stem = name.rsplit(".", 1)[0]
             found.append({
                 "group": group,
-                # dev/egress_check.py と ig/dev/egress_check.py は同名なので
+                # dev/egress_check.py と ig-app/dev/egress_check.py は同名なので
                 # グループ名を付けて区別する
                 "id": f"{group}/{stem}",
                 "path": os.path.join(d, name),

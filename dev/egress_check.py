@@ -31,7 +31,7 @@ def looks_like_ip(s):
 #
 # 以前はここに公開ファイル名を手で並べていた。そのリストに載っていない
 # app/seed_accounts.py に監視対象62件がベタ書きされたまま、
-# app/templates/manage.html と ig/dev/ に実アカウント名が残ったまま、
+# app/templates/manage.html と ig-app/dev/ に実アカウント名が残ったまま、
 # そして**この走査スクリプト自身**が禁止語リストを抱えたまま通っていた。
 # 名簿を手で保つ方式だと、新しいファイルは必ず検査の外から生まれる。
 ROOT = (HERE / "..").resolve()
@@ -518,7 +518,7 @@ check("compose が短い名前も受ける", not _missing,
       f"受けていない: {sorted(set(_missing))}")
 check("受けている数が妥当", len(set(_short_ok)) >= 20, str(len(set(_short_ok))))
 
-# コンテナに渡す側の名前は変えない。変えると ig/app/ を直す必要が出る
+# コンテナに渡す側の名前は変えない。変えると ig-app/app/ を直す必要が出る
 # （あちらは無改変が原則）。
 check("コンテナ内の変数名は IG_RAY_* のまま",
       "    IG_RAY_SLEEP_MIN:" in _cmp and "\n    IG_SLEEP_MIN:" not in _cmp)

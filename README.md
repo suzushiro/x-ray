@@ -40,6 +40,19 @@ web (Flask)
 （任意）ig-cron  … Instagram の巡回。既定では常駐しない
 ```
 
+ディレクトリは「コード」と「データ」で対になっている。
+
+| | |
+|---|---|
+| `app/` | 画面・共通処理・X の取得 |
+| `data/` | **ハブのDB**（ブックマーク・ミュート・カテゴリ・通知ルール）と X の画像。gitignore |
+| `ig-app/` | Instagram の取得コード（`app/` `dev/` `tools/`） |
+| `ig-data/` | Instagram の取得物。gitignore |
+| `dev/` `tools/` `extension/` `docs/` | 検査・補助ツール・ブラウザ拡張・文書 |
+
+ブックマークやミュートは**出自に関わらず `data/` のDBに入る**（IG の投稿に付けたものも）。
+`ig-data/` は読み取り側で、X-Ray はここへ書かない。
+
 | レイヤー | 技術 |
 |---|---|
 | 取得 | [twscrape](https://github.com/vladkens/twscrape)（HTTP は curl-cffi） |
@@ -268,6 +281,7 @@ npm i && npm run css        # 見た目を直したとき。生成物はコミ�
 | [docs/development.md](docs/development.md) | 検査・ファイル構成・スキーマ |
 | [docs/design-notes.md](docs/design-notes.md) | 設計メモ（なぜこうなっているか） |
 | [docs/security.md](docs/security.md) | 秘密情報の扱い |
+| [docs/retire-ig-ray.md](docs/retire-ig-ray.md) | IG-Ray を畳んだときの手順（記録） |
 
 ## 注意点
 

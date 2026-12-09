@@ -1,20 +1,20 @@
 # Instagram
 
-IGの取得（`ig/` 配下）と、取ったものを X-Ray の画面に混ぜて出す話。
+IGの取得（`ig-app/` 配下）と、取ったものを X-Ray の画面に混ぜて出す話。
 **既定では何も動かない。** 使わないなら `.env` の `IG_*` を空のままにしておく。
 
 ← [README に戻る](../README.md)
 
 ---
 
-## IG取得（ig/ 配下）
+## IG取得（ig-app/ 配下）
 
-IG-Ray の取得系を `ig/` に取り込んである。**リポジトリと compose は1つ、
+IG-Ray の取得系を `ig-app/` に取り込んである。**リポジトリと compose は1つ、
 ただしイメージは分ける**（instaloader は Python 3.12 固定で、twscrape とは
 依存の系統が違う。同居させると片方の更新でもう片方が壊れる）。
 
-詳細は `ig/README.md`。設定は `.env` の `IG_RAY_*`。
-IG-Ray 側を畳む手順は `RETIRE_IG_RAY.md`。
+詳細は `ig-app/README.md`。設定は `.env` の `IG_RAY_*`。
+IG-Ray 側を畳む手順は [docs/retire-ig-ray.md](retire-ig-ray.md)。
 
 ```bash
 # profile 付きのサービスは素の build ではビルドされない
@@ -46,7 +46,7 @@ IG-Ray で24日、X-Ray で12日、どちらも「止まっているのに画面
 同じ理由で `backfill_done` は成功扱い（IG-Ray でこれを失敗と数えて赤字の誤報を
 出している）。擬似アカウントの行は「取れた」と数えない。
 
-ステータスを増やしたら `ig/app/` 側の `log_scrape` を grep して、
+ステータスを増やしたら `ig-app/app/` 側の `log_scrape` を grep して、
 この2つの定数に反映すること。
 
 ## セッションを直したら待機も解除する（v74）
@@ -245,7 +245,7 @@ IG向けの設定は `IG_*` で書く。**旧 `IG_RAY_*` / `INSTA_RAY_*` も
 
 compose が `${IG_X:-${IG_RAY_X:-既定値}}` の形で両方を受け、
 **コンテナに渡す側の名前は `IG_RAY_*` のまま**にしてある。
-`ig/app/` は無改変が原則なので、あちらを直さずに済ませるため。
+`ig-app/app/` は無改変が原則なので、あちらを直さずに済ませるため。
 
 ## IG の進み具合を `/status` に出す（v54）
 

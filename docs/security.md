@@ -51,7 +51,7 @@ cd dev && python egress_check.py
    実アカウント名を全部並べて公開していた（検査する側が漏らしていた）。
 2. 走査対象を**ファイル名の手書きリスト**で持っていた。そのリストに
    載っていない `app/seed_accounts.py` に監視対象62件がベタ書きされたまま、
-   `app/templates/manage.html` と `ig/dev/` に実アカウント名が残ったまま
+   `app/templates/manage.html` と `ig-app/dev/` に実アカウント名が残ったまま
    通っていた。
 
 名簿を手で保つ方式だと、新しいファイルは必ず検査の外から生まれる。

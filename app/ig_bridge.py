@@ -550,7 +550,7 @@ def muted_accounts(conn):
 
 
 # ig-ray が scrape_log に使う擬似アカウント名と、成功とみなすステータス。
-# **ここは ig/app/db.py と揃える。** 向こうに新しいステータスが増えたら
+# **ここは ig-app/app/db.py と揃える。** 向こうに新しいステータスが増えたら
 # ここにも足さないと「成功しているのに止まって見える」になる。
 LOG_EGRESS = "__egress__"
 LOG_LOGIN = "__login__"
@@ -560,7 +560,7 @@ OK_STATUSES = ("ok", "ok_degraded", "backfill_done")
 # **異常を「OK一覧に無いもの」で判定しない。**
 # 引き算で判定すると、上流が新しい"正常"ステータスを足すたびに誤報になる。
 # 実際 login_ok（ログイン失敗からの復帰を記録する行）を失敗として表示した。
-# 追加するときは ig/app/ 側の log_scrape を grep して拾うこと。
+# 追加するときは ig-app/app/ 側の log_scrape を grep して拾うこと。
 BAD_LOGIN_STATUSES = ("login_error",)
 BAD_EGRESS_STATUSES = ("egress_warn", "egress_error")
 

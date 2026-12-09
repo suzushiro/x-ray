@@ -2,7 +2,7 @@
 #
 # **これが無いとアーカイブ全部が毎回 Docker デーモンへ送られる。**
 # data/ には画像とDBが入っていて、IGを取り込んでからは ig-data/ も増えた。
-# イメージに焼くのは app/ と ig/app/ だけなので、それ以外は送らない。
+# イメージに焼くのは app/ と ig-app/app/ だけなので、それ以外は送らない。
 
 # 実データ（イメージには入れない。実行時にマウントする）
 data/
@@ -19,9 +19,10 @@ NOTES*.md
 *.local.md
 
 # テストと補助。コンテナには入れない
-# （ig-diag / ig-probe は ig/dev を実行時にマウントして使う）
+# （ig-diag / ig-probe は ig-app/dev を実行時にマウントして使う）
 dev/
-ig/dev/
+ig-app/dev/
+ig-app/tools/
 tools/
 extension/
 deploy/

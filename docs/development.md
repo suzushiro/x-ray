@@ -44,7 +44,7 @@ python dev/run_all.py --json       # 機械で読む形
 
 - `dev/` 配下は環境変数8個と `seed_dummy.py` の用意が要る。忘れると
   「no such table: tweets」という、変更とは無関係な失敗に見える
-- `ig/dev/` 配下は合否の文言が `PASS n / FAIL n` で `dev/` 側と違う
+- `ig-app/dev/` 配下は合否の文言が `PASS n / FAIL n` で `dev/` 側と違う
 - スイート名を手で並べていたので**追加したものが漏れた**。
   `.js` の2本（`extension_check` / `tumblr_ui_check`）は長い間
   一度も走っていなかった
@@ -73,7 +73,7 @@ web が twscrape 非依存であることも同時に検証できる。
 
 ### スイートを足すとき
 
-ファイル名を `*_check.py` か `*_check.js` にして `dev/` か `ig/dev/` に
+ファイル名を `*_check.py` か `*_check.js` にして `dev/` か `ig-app/dev/` に
 置くだけ。ランナーが拾う。最後に `=== 全て通過 ===` か
 `=== 失敗 N件: [...] ===` を出し、成功なら終了コード0にすること。
 

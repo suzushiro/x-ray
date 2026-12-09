@@ -126,6 +126,52 @@ doc_names = {n for n in nav_names if f"**{n}**" in readme}
 check("README の画面一覧はナビと揃っている", nav_names <= doc_names,
       f"README に無い: {sorted(nav_names - doc_names)}")
 
+# ---------------------------------------------------------------------------
+print("\n[5] compose と Dockerfile が指すパスが実在するか")
+# ---------------------------------------------------------------------------
+#
+# ディレクトリを改名したときに**書き換え漏れを見つける**ための検査。
+# `ig/` → `ig-app/` の改名では .dockerignore の1行が実際に漏れた。
+#
+# compose のバインドマウントは**漏れると静かに壊れる**: Docker は
+# 存在しないホストパスに空のディレクトリを作るので、エラーにならず
+# 「中身が空」で起動する。DBのマウントでこれをやると、アーカイブが
+# 消えたように見える。
+
+compose = read("docker-compose.yml")
+
+# 見るのは **:ro で挿しているリポジトリの中身**だけ。
+# data/ や ig-data/ は実行時にできるものなので、無くて当たり前
+ro_paths = set(re.findall(r"-\s+\./([A-Za-z0-9_.\-/]+):/\S+:ro", compose))
+check("（下準備）:ro のマウントを拾えている", len(ro_paths) >= 1, str(ro_paths))
+missing = sorted(p for p in ro_paths
+                 if not os.path.exists(os.path.join(ROOT, p)))
+check("compose が :ro で挿すパスが全部ある", not missing, str(missing))
+
+# Dockerfile の COPY 元
+for df in sorted(f for f in os.listdir(ROOT) if f.startswith("Dockerfile")):
+    srcs = re.findall(r"^COPY\s+(?!--)(\S+)\s", read(df), re.M)
+    gone = [s for s in srcs
+            if not os.path.exists(os.path.join(ROOT, s.rstrip("/")))]
+    check(f"{df} の COPY 元が全部ある", not gone, str(gone))
+
+# 実行時に :ro で挿すものは、イメージに焼く必要が無い。
+# .dockerignore から漏れると**改名したディレクトリが丸ごとビルドに送られる**
+# （`ig/` → `ig-app/` の改名で実際に漏れた行）。
+# **コメント行は数えない。** 説明文に古い名前が残っているだけで
+# 「書いてある」と判定してしまい、検査が素通りする（実際にやった）。
+di_lines = {l.strip().rstrip("/") for l in read(".dockerignore").splitlines()
+            if l.strip() and not l.lstrip().startswith("#")}
+
+
+def ignored(path):
+    parts = path.split("/")
+    return any("/".join(parts[:i + 1]) in di_lines for i in range(len(parts)))
+
+
+leaked = sorted(p for p in ro_paths if not ignored(p))
+check(":ro で挿すものは .dockerignore にある", not leaked, str(leaked))
+
 print()
 if fails:
     print(f"=== 失敗 {len(fails)}件: {fails} ===")

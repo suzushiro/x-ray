@@ -191,8 +191,8 @@ services:
     profiles: ["ig-tools"]
     volumes:
       - "${IG_DATA_DIR:-${IG_RAY_DATA_DIR:-./data/ig-ray-empty}}:/data"
-      - ./ig/dev:/dev-scripts:ro
-      - ./ig/tools:/ig-tools:ro
+      - ./ig-app/dev:/dev-scripts:ro
+      - ./ig-app/tools:/ig-tools:ro
     entrypoint: ["/usr/bin/tini", "--", "python", "/ig-tools/diag_session.py"]
     command: []
 
@@ -201,7 +201,7 @@ services:
     profiles: ["ig-tools"]
     volumes:
       - "${IG_DATA_DIR:-${IG_RAY_DATA_DIR:-./data/ig-ray-empty}}:/data"
-      - ./ig/dev:/dev-scripts:ro
+      - ./ig-app/dev:/dev-scripts:ro
     entrypoint: ["/usr/bin/tini", "--", "python", "/dev-scripts/probe_posts.py"]
     command: []
 
