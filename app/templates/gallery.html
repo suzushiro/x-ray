@@ -29,6 +29,7 @@
     <a href="/gallery?category={{ cat }}&source={{ current_source }}{% if show_r18 %}&r18=1{% endif %}" class="tab {% if current_category==cat %}active{% endif %}">{{ cat }}</a>
     {% endif %}
     {% endfor %}
+    <a href="/gallery?kind=video" class="tab" style="margin-left:8px">動画</a>
     <a href="/gallery?category={{ current_category }}&source={{ current_source }}{% if not show_r18 %}&r18=1{% endif %}" class="r18-toggle {% if show_r18 %}on{% endif %}" style="margin-left:8px">
         {% if show_r18 %}🔞 R18 ON{% else %}🔞 R18 OFF{% endif %}
     </a>

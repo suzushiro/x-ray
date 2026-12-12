@@ -24,7 +24,7 @@ from db import DB_PATH, get_conn, init_db
 import notify              # n8n への通知（v68）
 
 # 通知の中身に入れる版。画面側と同じ既定値にしておく
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "76"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "77"
 from cache_utils import (
     CACHE_DIR,
     IMAGES_DIR,
@@ -311,9 +311,22 @@ def save_tweets(screen_name: str, tweets: list):
             photo_urls = [p.url for p in t.media.photos]
         if t.media and t.media.videos:
             for v in t.media.videos:
+                # mp4のURLも控える（v77）。**バイトは落とさない。**
+                # 落とすのは再生ボタンが押されたときだけ（app/videos.py）。
+                # ここで控えておかないと、押された時点で
+                # 「どこから落とすか」が分からない。
+                variants = []
+                for x in (v.variants or []):
+                    if str(x.contentType).endswith("mp4") and x.url:
+                        variants.append({"url": x.url,
+                                         "bitrate": int(x.bitrate or 0),
+                                         "type": x.contentType})
+                variants.sort(key=lambda d: -d["bitrate"])
                 video_items.append({
                     "thumb": v.thumbnailUrl,
                     "url": t.url,
+                    "duration": int(getattr(v, "duration", 0) or 0),
+                    "variants": variants,
                 })
 
         # 画像をローカル保存（オリジナルサイズ）

@@ -558,6 +558,56 @@
         @apply absolute bottom-2.5 left-3 rounded px-2 py-0.5 text-[11px] text-white;
         background: rgb(0 0 0 / 0.6);
     }
+    /* 押して落とす動画（v77）。ボタンにしても見た目はサムネのまま */
+    .video-open {
+        @apply relative block w-full cursor-pointer border-0 p-0 text-left;
+        background: none;
+    }
+    .video-thumb video { @apply block w-full rounded-xl; max-height: 380px;
+        background: #000; }
+    .video-thumb.is-loading .play-btn { animation: vpulse 1s ease-in-out infinite; }
+    @keyframes vpulse { 50% { opacity: .45; } }
+    .video-error {
+        @apply mb-2 rounded-lg px-3 py-2 text-xs;
+        background: var(--c-surface-2); color: var(--c-dim);
+    }
+    .video-error a { color: var(--c-ink); }
+
+    /* 動画タブ（v77）。1本ずつカードで並べる */
+    .vid-list { @apply grid gap-4; grid-template-columns:
+        repeat(auto-fill, minmax(280px, 1fr)); }
+    .vid-card {
+        @apply overflow-hidden rounded-xl border;
+        border-color: var(--c-line); background: var(--c-surface);
+    }
+    .vid-card .video-thumb { @apply mb-0 rounded-none border-0; }
+    /* サムネイルが読めなくても形が崩れないよう、枠の高さを決めておく。
+       投稿が消えると twimg のサムネイルも消えるので、これは普通に起きる。 */
+    .vid-shot { @apply relative block w-full overflow-hidden;
+        aspect-ratio: 16 / 9; background: var(--c-surface-2); }
+    .vid-shot img { @apply absolute inset-0 size-full object-cover; }
+    /* 再生ボタンと重ならないよう下に寄せる */
+    .vid-shot.no-thumb::after {
+        content: "サムネイルなし";
+        @apply absolute inset-x-0 bottom-2 text-center text-[11px];
+        color: var(--c-dim);
+    }
+    .vid-card video { @apply rounded-none; }
+    .vid-meta { @apply p-3; }
+    .vid-who { @apply flex items-center gap-2 text-[13px]; }
+    .vid-who a { color: var(--c-ink); }
+    .vid-who .muted { color: var(--c-dim); }
+    .vid-size {
+        @apply ml-auto text-[11px] tabular-nums;
+        font-family: var(--font-mono); color: var(--c-dim);
+    }
+    .vid-text {
+        @apply mt-1.5 text-[13px];
+        color: var(--c-dim);
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+    .vid-actions { @apply mt-2.5 flex items-center gap-2; }
 
     /* フッター */
     .tweet-footer {

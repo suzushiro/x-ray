@@ -805,4 +805,62 @@ function tmbClose() {
     }, true);   // キャプチャ段階で先に受け取る
 })();
 
+
+/* ---- 動画（v77） -----------------------------------------------------
+   サムネイルを押したら、その場で落としてから <video> に差し替える。
+   既に落としてあれば（data-local）通信せずに差し替えるだけ。
+   無限スクロールで後から足された分にも効くよう、click は document で拾う。 */
+function videoSwap(box, src) {
+    const v = document.createElement('video');
+    v.src = src; v.controls = true; v.autoplay = true; v.playsInline = true;
+    v.preload = 'metadata';
+    const thumb = box.querySelector('img');
+    if (thumb) v.poster = thumb.src;
+    box.classList.remove('is-loading');
+    box.innerHTML = '';
+    box.appendChild(v);
+    v.play().catch(() => {});       /* 自動再生が止められても出すだけ出す */
+}
+
+async function videoPlay(box) {
+    if (box.classList.contains('is-loading')) return;
+    const local = box.dataset.local;
+    if (local) { videoSwap(box, local); return; }
+
+    box.classList.add('is-loading');
+    const label = box.querySelector('.video-label');
+    if (label) label.textContent = '取得中…';
+    const fd = new FormData();
+    fd.append('tweet_id', box.dataset.tweetId);
+    fd.append('index', box.dataset.index);
+    let r = null, j = null;
+    try {
+        r = await fetch('/api/video/fetch', { method: 'POST', body: fd });
+        j = await r.json();
+    } catch (e) {
+        j = { ok: false, error: String(e) };
+    }
+    if (j && j.ok) {
+        box.dataset.local = j.url;
+        videoSwap(box, j.url);
+        return;
+    }
+    /* 落とせなかったときは理由を出して、Xへの導線を残す */
+    box.classList.remove('is-loading');
+    if (label) label.textContent = 'Xで再生 ↗';
+    const url = (j && j.fallback) || box.dataset.postUrl || '';
+    const msg = document.createElement('div');
+    msg.className = 'video-error';
+    msg.innerHTML = '動画を取得できませんでした（' +
+        ((j && j.error) || '不明') + '）。' +
+        (url ? '<a href="' + url + '" target="_blank">Xで開く ↗</a>' : '');
+    box.parentNode.insertBefore(msg, box.nextSibling);
+}
+
+document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.video-open');
+    if (!btn) return;
+    e.preventDefault();
+    videoPlay(btn.closest('.video-thumb'));
+});
 </script>

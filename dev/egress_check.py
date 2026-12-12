@@ -391,7 +391,16 @@ for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "TWS_PROXY",
           "EXPECTED_EGRESS_IP"):
     check(f"worker に {k}", k in worker)
 check("NO_PROXY に localhost", "localhost,127.0.0.1" in worker)
-check("web にはproxyを入れない", "HTTPS_PROXY" not in web)
+# **v77 で約束が変わった。** web も外に出る——が、動画を落とすときだけ。
+# 画像は worker が巡回のついでに落とせるが、動画は「再生ボタンを押した
+# 瞬間」に要るので worker に頼めない（次の巡回まで最大15分待つことになる）。
+# 出るなら**取得用の回線から**出ること。ここで web に別のプロキシを
+# 書いてしまうと、回線のIPが変わったときに片方だけ直して分離が崩れる。
+check("web も取得用プロキシを通る（動画のため・v77）", "HTTPS_PROXY" in web)
+check("web のプロキシは worker と同じ PROXY_URL",
+      web.count("${PROXY_URL:-}") >= 2,
+      "別の変数を書くと、回線が変わったとき片方だけ直して分離が崩れる")
+check("web の NO_PROXY も localhost", "localhost,127.0.0.1" in web)
 
 # 生IPの検査は後段の「公開ファイルに環境固有の情報が無いか」に一本化した。
 # ここにも別の（弱い）正規表現で同じ検査があり、"Chrome/124.0.0.0" のような

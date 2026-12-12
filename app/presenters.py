@@ -15,6 +15,7 @@ import re
 from datetime import datetime, timezone, timedelta
 
 import sources
+import videos       # 落とし済みの動画を見分ける（v77）
 
 JST = timezone(timedelta(hours=9))
 
@@ -61,6 +62,11 @@ def format_tweet(d, bookmarked_ids=None, deleted=None):
         d["source"] = sources.name_for_id(d.get("tweet_id"))
     d["media"] = json.loads(d.get("media_json") or "[]")
     d["videos"] = json.loads(d.get("video_json") or "[]")
+    # 落とし済みの動画は、押したらすぐ再生できる（v77）。
+    # 1本につき stat 1回だけなので、画面を描くついでに見てよい。
+    for _i, _v in enumerate(d["videos"]):
+        if isinstance(_v, dict) and videos.have(d.get("tweet_id"), _i):
+            _v["local"] = f"/video/{d.get('tweet_id')}/{_i}"
     d["local_media"] = json.loads(d.get("local_media_json") or "[]")
     d["categories_list"] = json.loads(d.get("categories") or "[]")
 

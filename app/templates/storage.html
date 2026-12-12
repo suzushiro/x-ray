@@ -43,6 +43,9 @@
         <div class="storage-row"><span class="label">画像（{{ cache_count }}枚）</span><span class="value">{{ cache_size }}</span></div>
         <div class="st-note" style="margin-top:0">※サイズは重複排除後の実データ量（永続と共有中の画像は除く）</div>
         <div class="storage-row"><span class="label">{{ retention_days }}日超過（削除対象）</span><span class="value">{{ stale_count }}枚 / {{ stale_size }}</span></div>
+        {# 動画は画像と桁が違うので分けて出す（v77）。
+           上の「画像」にも含まれている内数。 #}
+        <div class="storage-row"><span class="label">うち動画（{{ video_count }}本）<a href="/gallery?kind=video" style="margin-left:6px">一覧 →</a></span><span class="value">{{ (video_bytes / 1048576) | round(1) }} MB</span></div>
         <div class="st-actions">
             <button class="st-btn" id="btn-old" onclick="cacheCleanup(null, this)">🧹 {{ retention_days }}日より古い分を削除</button>
             <button class="st-btn danger" id="btn-all" onclick="cacheCleanup(0, this)">🗑 キャッシュ全削除</button>

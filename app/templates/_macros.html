@@ -94,13 +94,30 @@
     <div class="media-deleted">画像{{ t.deleted_count }}枚を削除しました</div>
     {% endif %}
 
+    {# 動画（v77）。押されるまで落とさない。
+       mp4のURLを持っている投稿は、その場で取りに行って <video> に差し替える。
+       持っていない（v77より前に取り込んだ）投稿は、今までどおりXへ飛ばす。 #}
     {% if t.videos %}
     {% for v in t.videos %}
-    <a href="{{ v.url }}" target="_blank" class="video-thumb">
-        <img src="{{ v.thumb }}" loading="lazy" alt="動画サムネイル">
-        <div class="play-overlay"><div class="play-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div></div>
-        <span class="video-label">Xで再生 ↗</span>
-    </a>
+    {% set playable = v.variants and t.source != 'ig' %}
+    <div class="video-thumb"
+         data-tweet-id="{{ t.tweet_id }}" data-index="{{ loop.index0 }}"
+         data-post-url="{{ v.url }}"
+         {% if v.local %}data-local="{{ v.local }}"{% endif %}>
+        {% if playable %}
+        <button type="button" class="video-open" aria-label="動画を再生">
+            <img src="{{ v.thumb }}" loading="lazy" alt="動画サムネイル">
+            <div class="play-overlay"><div class="play-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div></div>
+            <span class="video-label">{% if v.local %}再生{% else %}再生（取得）{% endif %}</span>
+        </button>
+        {% else %}
+        <a href="{{ v.url }}" target="_blank">
+            <img src="{{ v.thumb }}" loading="lazy" alt="動画サムネイル">
+            <div class="play-overlay"><div class="play-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div></div>
+            <span class="video-label">Xで再生 ↗</span>
+        </a>
+        {% endif %}
+    </div>
     {% endfor %}
     {% endif %}
 

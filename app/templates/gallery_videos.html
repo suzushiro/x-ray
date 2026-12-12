@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Videos - X-Ray</title>
+{% include '_theme.html' %}
+{% include '_style.html' %}
+</head>
+<body>
+{% set active_page = 'gallery' %}
+<header>
+    <div class="header-left"><h1>Videos</h1>
+    <div class="meta">{{ items|length }}本 ・ {{ (total_bytes / 1048576) | round(1) }}MB
+        （上限 {{ cap_gb }}GB）</div></div>
+    {% include '_src_select.html' %}
+    <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
+</header>
+{% include '_nav.html' %}
+
+{# 画像と動画の切り替え。動画は置き場にあるものを出すので、
+   カテゴリの帯は出さない（絞る対象が投稿ではなくファイルのため）。 #}
+<div class="tabs-wrap">
+<nav class="tabs">
+    <a href="/gallery?category=all&source={{ current_source }}" class="tab">画像</a>
+    <a href="/gallery?kind=video" class="tab active">動画</a>
+</nav>
+</div>
+
+{% if items %}
+<main>
+<div class="vid-list">
+    {% for it in items %}
+    <div class="vid-card" data-key="{{ it.tweet_id }}-{{ it.index }}">
+        <div class="video-thumb"
+             data-tweet-id="{{ it.tweet_id }}" data-index="{{ it.index }}"
+             data-post-url="{{ it.post_url }}"
+             data-local="/video/{{ it.tweet_id }}/{{ it.index }}">
+            <button type="button" class="video-open vid-shot{% if not it.thumb %} no-thumb{% endif %}"
+                    aria-label="動画を再生">
+                {# サムネイルは twimg を直接見ているので、投稿が消えると
+                   読めなくなる。読めなかったら枠だけ出して形を保つ。 #}
+                {% if it.thumb %}
+                <img src="{{ it.thumb }}" loading="lazy" alt=""
+                     onerror="this.closest('.vid-shot').classList.add('no-thumb'); this.remove();">
+                {% endif %}
+                <div class="play-overlay"><div class="play-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div></div>
+                <span class="video-label">再生</span>
+            </button>
+        </div>
+        <div class="vid-meta">
+            <div class="vid-who">
+                {% if it.screen_name %}
+                <a href="/user/{{ it.screen_name }}">@{{ it.screen_name }}</a>
+                {% else %}
+                <span class="muted">（投稿が見つかりません）</span>
+                {% endif %}
+                <span class="vid-size">{{ (it.bytes / 1048576) | round(1) }}MB</span>
+            </div>
+            {% if it.content %}<p class="vid-text">{{ it.content }}</p>{% endif %}
+            <div class="vid-actions">
+                {% if it.post_url %}
+                <a class="btn-sub" href="{{ it.post_url }}" target="_blank">Xで開く ↗</a>
+                {% endif %}
+                <button class="btn-sub danger" type="button"
+                        onclick="videoDelete(this, '{{ it.tweet_id }}', {{ it.index }})">
+                    削除
+                </button>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+</div>
+</main>
+{% else %}
+<div class="empty">
+    落とし済みの動画はありません。<br>
+    タイムラインで動画の再生ボタンを押すと、ここに残ります。
+</div>
+{% endif %}
+
+{% include '_scripts.html' %}
+<script>
+/* 消しても、また再生ボタンを押せば落ちてくる。確認は1回だけ取る。 */
+async function videoDelete(btn, tweetId, index) {
+    if (!confirm('この動画を置き場から削除します。\n（また再生すれば落とし直せます）')) return;
+    btn.disabled = true;
+    const fd = new FormData();
+    fd.append('tweet_id', tweetId);
+    fd.append('index', index);
+    try {
+        const r = await fetch('/api/video/delete', { method: 'POST', body: fd });
+        const j = await r.json();
+        if (!j.ok) throw new Error(j.error || '失敗しました');
+        const card = btn.closest('.vid-card');
+        card.parentNode.removeChild(card);
+        if (!document.querySelector('.vid-card')) location.reload();
+    } catch (e) {
+        btn.disabled = false;
+        alert('削除できませんでした: ' + e.message);
+    }
+}
+</script>
+</body>
+</html>

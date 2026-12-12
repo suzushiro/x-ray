@@ -142,8 +142,14 @@ def test_compose_proxy():
         ok = "HTTPS_PROXY" in e and "https_proxy" in e
         check(f"{name} にプロキシ設定がある", ok, str(sorted(e)[:4]))
 
-    check("web にはプロキシを入れない（外に出ないため）",
-          not any("roxy" in k.lower() for k in d["services"]["web"]["environment"]))
+    # v77 から web も外に出る（動画を押されたときだけ）。出る以上、
+    # **取得用の回線から**出ること。X側 dev/egress_check.py と同じ約束。
+    _web_env = d["services"]["web"]["environment"]
+    check("web も取得用プロキシを通る（動画のため・v77）",
+          any(k.upper() == "HTTPS_PROXY" for k in _web_env))
+    check("web のプロキシも PROXY_URL を見ている",
+          "${PROXY_URL:-}" in str(_web_env.get("HTTPS_PROXY", "")),
+          str(_web_env.get("HTTPS_PROXY")))
 
     check("大文字と小文字の両方を入れる（ライブラリ差異の吸収）",
           "http_proxy" in d["services"]["ig-cron"]["environment"])

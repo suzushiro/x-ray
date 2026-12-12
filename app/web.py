@@ -13,7 +13,7 @@ from flask import Flask, render_template, request, redirect, url_for, jsonify, s
 JST = timezone(timedelta(hours=9))
 
 
-from flask import abort, g
+from flask import abort, g, send_file
 from werkzeug.exceptions import NotFound
 from db import get_conn
 import seed_accounts
@@ -25,6 +25,7 @@ import sources        # 出自（X / IG）の登録と共通列の約束
 import presenters     # DBの行を画面用に整える
 import health         # 「黙って止まっている」の見張り
 import notify         # n8n への通知ルール（v68）
+import videos         # 動画の取得と置き場（v77）
 import ig_migrate     # IG-Ray から引き継ぐ一度だけの移行
 from ig_migrate import import_ig_presets
 from presenters import format_tweet, map_tags, utc_key
@@ -45,7 +46,7 @@ except ValueError:
 # 画面に出すバージョン。zipの採番と揃える（リリースのたびにここを上げる）。
 # APP_VERSION 環境変数で上書きできるので、手元で検証中の版に印を付けたいときは
 # compose の environment に書けばよい。
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "76"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "77"
 
 # 外部公開はしない。
 # Tumblr投稿をAPI方式に固定した時点（v35）で、一時公開URLを使う
@@ -1217,6 +1218,96 @@ def api_tumblr_post():
     return jsonify(res)
 
 
+# ---------------------------------------------------------------------------
+# 動画（v77）
+# ---------------------------------------------------------------------------
+#
+# サムネイルを押すまで何も落とさない。押されたらその場で取りに行き、
+# 置き場に入れてから <video> で再生する。詳しい理由は app/videos.py。
+
+
+def _video_entry(conn, tweet_id, index):
+    """その投稿の index 本目の動画dict。無ければ None。"""
+    try:
+        row = conn.execute("SELECT video_json FROM tweets WHERE tweet_id = ?",
+                           (tweet_id,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    try:
+        items = json.loads(row["video_json"] or "[]")
+    except ValueError:
+        return None
+    return items[index] if 0 <= index < len(items) else None
+
+
+@app.route("/api/video/fetch", methods=["POST"])
+def api_video_fetch():
+    """再生ボタン。落としてから再生用のURLを返す。"""
+    tweet_id = (request.form.get("tweet_id") or "").strip()
+    try:
+        index = int(request.form.get("index") or 0)
+    except ValueError:
+        return jsonify({"ok": False, "error": "indexが不正です"}), 400
+    if not videos.is_safe_id(tweet_id):
+        return jsonify({"ok": False, "error": "tweet_idが必要です"}), 400
+
+    if videos.have(tweet_id, index):
+        videos.touch(tweet_id, index)
+        return jsonify({"ok": True, "url": url_for("serve_video",
+                                                   tweet_id=tweet_id,
+                                                   index=index),
+                        "detail": "取得済み"})
+
+    entry = _video_entry(db_ro(), tweet_id, index)
+    if entry is None:
+        return jsonify({"ok": False, "error": "その動画が見つかりません"}), 404
+    variants = videos.variants_of(entry)
+    if not variants:
+        # v77 より前に取り込んだ投稿には mp4 のURLが入っていない
+        return jsonify({"ok": False, "fallback": entry.get("url") or "",
+                        "error": "この投稿にはmp4のURLが残っていません"
+                                 "（v77より前の取得分）"}), 409
+
+    ok, detail = videos.fetch(tweet_id, index, variants)
+    if not ok:
+        return jsonify({"ok": False, "error": detail,
+                        "fallback": entry.get("url") or ""}), 502
+    return jsonify({"ok": True, "detail": detail,
+                    "url": url_for("serve_video", tweet_id=tweet_id,
+                                   index=index)})
+
+
+@app.route("/video/<tweet_id>/<int:index>")
+def serve_video(tweet_id, index):
+    """
+    落とし済みの動画を返す。**Range に対応する**（conditional=True）。
+    対応していないと、シークができないどころか Safari では再生も始まらない。
+    """
+    if not videos.is_safe_id(tweet_id):
+        abort(404)
+    path = videos.local_path(tweet_id, index)
+    if not os.path.isfile(path):
+        abort(404)
+    videos.touch(tweet_id, index)
+    return send_file(path, mimetype="video/mp4", conditional=True)
+
+
+@app.route("/api/video/delete", methods=["POST"])
+def api_video_delete():
+    """置き場から消す。押せばまた落ちてくるので、取り返しはつく。"""
+    tweet_id = (request.form.get("tweet_id") or "").strip()
+    try:
+        index = int(request.form.get("index") or 0)
+    except ValueError:
+        return jsonify({"ok": False, "error": "indexが不正です"}), 400
+    ok, size = videos.delete(tweet_id, index)
+    if not ok:
+        return jsonify({"ok": False, "error": "見つかりませんでした"}), 404
+    return jsonify({"ok": True, "freed": size})
+
+
 @app.route("/api/media/delete", methods=["POST"])
 def api_media_delete():
     """
@@ -1291,6 +1382,24 @@ def bookmarks():
 
 @app.route("/gallery")
 def gallery():
+    # 動画タブ（v77）。落とし済みの動画を並べ、見る・消すができる。
+    # こちらは**置き場にあるものが正**なので、カテゴリでは絞らない
+    # （投稿が消えたあとの動画も出したいため。DBに無くても置き場にはある）。
+    if request.args.get("kind") == "video":
+        conn = db_ro()
+        items = videos.listing(conn)
+        return render_template(
+            "gallery_videos.html",
+            items=items,
+            total_bytes=sum(i["bytes"] for i in items),
+            cap_gb=videos.CAP_GB,
+            categories=get_categories(),
+            current_category=request.args.get("category", "all"),
+            current_source=source_arg(),
+            ig_available=ig_on(),
+            show_r18=request.args.get("r18", "0") == "1",
+        )
+
     category = request.args.get("category", "all")
     source = source_arg()
     show_r18 = request.args.get("r18", "0") == "1"
@@ -1514,6 +1623,11 @@ def storage():
     img_size = persist_size + cache_size
     img_count = persist_count + cache_count
 
+    # 動画は画像と桁が違うので、まとめずに分けて出す（v77）。
+    # 置き場は CACHE_DIR/videos なので、上の cache_size には既に入っている。
+    video_bytes = videos.total_bytes()
+    video_count = len(videos.entries())
+
     # キャッシュのうち保持期間を超えている分（削除見込み）
     stale = cache_utils.cleanup_cache(dry_run=True)
 
@@ -1543,6 +1657,7 @@ def storage():
 
     return render_template(
         "storage.html",
+        video_bytes=video_bytes, video_count=video_count,
         ig=ig_info,
         db_size=_fmt_size(db_size),
         img_size=_fmt_size(img_size),

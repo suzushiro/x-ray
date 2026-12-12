@@ -138,7 +138,20 @@ services:
       IG_RAY_INTERVAL: "${IG_INTERVAL:-${IG_RAY_INTERVAL:-21600}}"
       IG_RAY_STALE_INTERVALS: "${IG_STALE_INTERVALS:-${IG_RAY_STALE_INTERVALS:-3}}"
       TUMBLR_DRAFT_THRESHOLD: "${TUMBLR_DRAFT_THRESHOLD:-3}"
-    # web はスクレイピングしないのでproxyは設定しない
+      # web は**動画を落とすときだけ**外に出る（v77）。
+      # 画像は worker が巡回のついでに落とすが、動画は「再生ボタンを押した
+      # 瞬間」に要るので、worker に頼むと次の巡回まで最大15分待つことになる。
+      # 出る先は video.twimg.com だけで、取得用の回線を使う（出口を分けている
+      # 意味を保つため、X側と同じ PROXY_URL を通す）。
+      HTTP_PROXY: "${PROXY_URL:-}"
+      HTTPS_PROXY: "${PROXY_URL:-}"
+      http_proxy: "${PROXY_URL:-}"
+      https_proxy: "${PROXY_URL:-}"
+      NO_PROXY: "${NO_PROXY:-localhost,127.0.0.1}"
+      no_proxy: "${NO_PROXY:-localhost,127.0.0.1}"
+      # 動画の置き場（既定は CACHE_DIR/videos）
+      VIDEO_CACHE_MAX_GB: "${VIDEO_CACHE_MAX_GB:-5}"
+      VIDEO_MAX_MB: "${VIDEO_MAX_MB:-200}"
     depends_on:
       - worker
 
