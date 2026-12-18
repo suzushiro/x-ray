@@ -456,6 +456,41 @@ check("既定に戻す導線がある",
       'id="tmb-reset"' in html and "tmbResetPreset" in html)
 check("投稿後に画面側も更新する", "data.saved_caption" in html)
 
+print("\n== 閉じるのは閉じるつもりの操作だけ（v78） ==")
+#
+# 画像を開いた状態から投稿フォームを出すことが多く、ライトボックスを
+# 閉じるつもりの Escape で**書きかけのキャプションごと消えていた**。
+# 閉じるのは × / キャンセル / 投稿成功 の3つだけにする。
+import re as _re
+
+# Escape を受けているところを取り出して、閉じていないことを見る
+_m = _re.search(r"if \(e\.key !== 'Escape'\) return;(.*?)\}, true\);",
+                html, _re.S)
+_esc = _m.group(1) if _m else ""
+check("（下準備）Escape を受ける場所がある", bool(_m))
+check("Escape では閉じない", "tmbClose" not in _esc, _esc.strip()[:60])
+# ただし**飲み込む**こと。素通しすると裏のライトボックスだけが閉じる
+check("Escape は裏に流さない",
+      "stopPropagation" in _esc and "preventDefault" in _esc)
+
+# tmbClose を呼んでいる場所が、意図した3つだけか
+_calls = _re.findall(r"[^\n]*tmbClose[^\n]*", html)
+_calls = [c.strip() for c in _calls
+          if "function tmbClose" not in c and not c.startswith("//")]
+check("閉じる導線は×・キャンセル・投稿成功の3つだけ", len(_calls) == 3,
+      str(_calls))
+check("×で閉じる", any('tmb-x' in c for c in _calls), str(_calls))
+check("キャンセルで閉じる", any("tmb-cancel" in c for c in _calls), str(_calls))
+check("投稿が通ったら閉じる",
+      any("setTimeout" in c for c in _calls), str(_calls))
+# 背景クリックでも閉じない
+check("背景クリックでは閉じない", "wrap.addEventListener" in html
+      and "stopPropagation" in html)
+# 失敗したときは開いたまま（書いた内容を残す）
+check("投稿に失敗したら開いたまま",
+      "go.disabled = false;\n            return;" in html
+      or "失敗: " in html and "tmbClose" not in html.split("失敗: ")[1][:200])
+
 srv.shutdown()
 print("\n" + ("=== 全て通過 ===" if not fails else f"=== 失敗 {len(fails)}件: {fails} ==="))
 sys.exit(1 if fails else 0)
