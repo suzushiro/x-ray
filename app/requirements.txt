@@ -12,4 +12,9 @@ waitress==3.0.0
 # XClIdParseError「Signing script not found」で**取得が全滅する**。
 # 0.21.1 は静的 import を2段まで辿って探すようになった。
 # 併せて、クッキーが通らない垢は再試行を続けず休止扱いになる。
-twscrape>=0.21.1
+#
+# 0.22.0 で**版を固定した**（2026-12-27）。下限だけだと、キャッシュなしの
+# build をした日に新しい版が黙って入る。0.22.0 は垢DB（accounts_pool.db）に
+# 列を足すので、気づかず上がると旧版へそのままでは戻せない。
+# 上げるときは docs/design-notes.md「twscrape のバージョン」を読むこと。
+twscrape==0.22.0

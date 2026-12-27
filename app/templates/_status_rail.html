@@ -56,12 +56,16 @@
         {# クッキー切れの垢は twscrape 0.21.1 から休止扱いになり、
            黙って減る。ここに出さないと気づけない。 #}
         <div class="sr-line">
-            <span class="sr-dot {{ 'bad' if panel.pool.dead else 'ok' }}"></span>
+            <span class="sr-dot {{ 'bad' if panel.pool.dead or panel.pool.blocked else 'ok' }}"></span>
             使える垢 {{ panel.pool.live }} / {{ panel.pool.total }}
             {%- if panel.pool.dead %}（{{ panel.pool.dead }}件 休止中）{% endif %}
+            {%- if panel.pool.blocked %}（{{ panel.pool.blocked }}件 凍結）{% endif %}
         </div>
         {% if panel.pool.dead %}
         <div class="sr-note">クッキーを入れ直すと戻ります</div>
+        {% endif %}
+        {% if panel.pool.blocked %}
+        <div class="sr-note">凍結はXで解除してから reactivate</div>
         {% endif %}
         {% endif %}
         <a href="/status" class="sr-more">状態の詳細 →</a>

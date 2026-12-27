@@ -138,6 +138,21 @@ check("IGが正常なら出さない",
       health.alert(conn, ig_health={"stale": None, "login": None,
                                     "egress": None}) is None)
 
+# 垢の凍結・全滅（v79）
+clear()
+ok_log(now - timedelta(minutes=5))
+for _name, _pool, _want in (
+        ("垢が全部元気なら出さない", (2, 0, 0), None),
+        ("一部が休止なだけなら出さない（v78までと同じ）", (1, 1, 0), None),
+        ("凍結された垢がある → warn", (1, 0, 1), "warn"),
+        ("使える垢が0件 → error", (0, 1, 1), "error"),
+        ("1件も登録していない → 出さない", (0, 0, 0), None)):
+    _l, _d, _b = _pool
+    _got = health.alert(conn, pool={"live": _l, "dead": _d, "blocked": _b,
+                                    "total": _l + _d + _b})
+    check(_name, _got == _want, str(_got))
+check("垢DBが読めないときは出さない", health.alert(conn, pool=None) is None)
+
 # 重い方が勝つ。warn が先に立っても error に上書きされること
 clear()
 ok_log(now - timedelta(hours=24))          # error
@@ -182,6 +197,46 @@ check("異常時はバッジが出る", 'class="nav-badge' in h)
 check("読み上げにも異常が伝わる", 'aria-label="Status — 異常あり"' in h)
 check("バッジは Status の中にある",
       re.search(r'href="/status"[^>]*>.{0,400}?nav-badge', h, re.S) is not None)
+
+# 垢DBを実物の形で置いて、帯・右カラム・丸がそろうか
+def _pool_db(rows):
+    p = sqlite3.connect(os.environ["TWSCRAPE_DB"])
+    p.execute("CREATE TABLE IF NOT EXISTS accounts (username TEXT PRIMARY KEY,"
+              " active BOOLEAN, restricted BOOLEAN, locks TEXT)")
+    p.execute("DELETE FROM accounts")
+    for i, (a, r, hrs) in enumerate(rows):
+        p.execute("INSERT INTO accounts VALUES (?,?,?,"
+                  "json_object('UserTweets', datetime('now', ?)))",
+                  (f"u{i}", a, r, f"+{hrs} hours"))
+    p.commit(); p.close()
+    health.panel_expire(); web.nav_alert_expire()
+
+
+clear()
+ok_log(now - timedelta(minutes=5))
+_pool_db([(1, 0, 0), (1, 1, 23)])
+h = cl.get("/").get_data(as_text=True)
+check("凍結が1件：帯・右カラム・丸に出る",
+      "Xに凍結された垢が 1件" in h and "1件 凍結" in h and "nav-badge-warn" in h)
+_pool_db([(1, 1, 23)])
+h = cl.get("/").get_data(as_text=True)
+check("全部凍結：帯に出て「正常稼働中」は消える",
+      "使えるXアカウントがありません" in h and "正常稼働中" not in h
+      and 'class="nav-badge' in h)
+_pool_db([(1, 0, 0)])
+h = cl.get("/").get_data(as_text=True)
+check("元気なら何も出ない", "凍結" not in h and "nav-badge" not in h)
+os.remove(os.environ["TWSCRAPE_DB"])
+health.panel_expire()
+
+_dc = open(os.path.join(HERE, "..", "docker-compose.yml"), encoding="utf-8").read()
+_web = _dc.split("\n  web:\n", 1)[1].split("\n  ig-", 1)[0]
+check("web に垢DBの場所を渡している（無いと枚数が出ない）",
+      "TWSCRAPE_DB: /data/accounts_pool.db" in _web)
+
+clear()
+ok_log(now - timedelta(hours=24))
+web.nav_alert_expire()
 
 # ナビはどの画面にもあるので、バッジもどの画面にも出る
 for path in ("/gallery", "/status", "/manage", "/mutes"):

@@ -478,7 +478,44 @@ IG は前者が「IG」、後者が「Instagram」。
 
 ## twscrape のバージョン
 
-現在は **0.21.1 以上**を要求している（2026-11-29 に 0.21.0 から引き上げ）。
+現在は **0.22.0 に固定**している（v79 / 2026-12-27）。下限指定だと、
+キャッシュなしの build をした日に新しい版が黙って入るため。
+
+### 0.22.0 で入った変更（v79 で追従）
+
+**1. 凍結された垢に印が付く（#368, #384）**
+以前は凍結垢の空404を署名の失敗と取り違えて巡回が落ちていた。0.22.0 は
+`restricted` の印を付け、断られた行列（UserTweets など）を24時間ふさいで
+別の垢へ回す。`active` は 1 のままなので、X-Ray 側で3つ合わせた。
+
+- **数え方**：`health.pool_accounts()` に一本化。「印あり、かつ使う行列が
+  当分ふさがっている」垢を `blocked` とし、使える数に入れない。
+  印だけなら数えない（検索だけ断られ、投稿は読める垢がある）
+- **待ち方**：既定のままだと全垢凍結で丸1日待ち続け、cron も flock で
+  始まらず記録も残らない。`open_api()` で上限20分＋例外にし、
+  空かなければその回を切り上げる。レート制限の15分は今までどおり待つ
+- **戻し方**：twscrape の `reactivate` は印だけを消し、
+  `add_account_cookies` は印にもロックにも触らない。`release_accounts()` が
+  両方外す（`scraper.py reactivate` と `add-cookies` から呼ぶ）
+
+**2. 署名の計算と投稿一覧の内部IDの更新（#400 ほか）**
+署名が合わずに空の404が返るセッションがあった。上げた主な理由。
+
+**3. カード画像の型が変わった（#393・破壊的変更）**
+X-Ray はカードを使っていないので影響なし。
+
+**旧版へ戻すとき**：`accounts_pool.db` に列が増えているので、そのまま
+0.21.1 で開くと `unexpected keyword argument 'restricted'` で落ちる。
+**このDBはログインクッキーを含むのでバックアップは取らず、列を外して戻す。**
+コードを戻す前に、v79 のイメージで流すこと:
+
+```bash
+docker compose stop worker
+docker compose run --rm worker python -c "
+import sqlite3; c = sqlite3.connect('file:/data/accounts_pool.db?mode=rw', uri=True)
+c.execute('ALTER TABLE accounts DROP COLUMN restricted')
+c.execute('PRAGMA user_version = 4'); c.commit(); print('ok')"
+```
 
 ### 0.21.1 で入った修正（v62 で追従）
 
@@ -493,7 +530,7 @@ X が新しい x-web ビルド（`assets/<ハッシュ>.js`）を返すと、署
 理由（`error_msg`）を残し、戻すまで使わない。
 
 - 休止の理由はほぼクッキー切れ。**`data/cookies.txt` を書き直して
-  `scraper.py cookies` を流せば `active` に戻る**（`add_account_cookies` が
+  `scraper.py add-cookies` を流せば `active` に戻る**（`add_account_cookies` が
   `active = true, error_msg = NULL` で上書きするため）
 - `scraper.py relogin`（`pool.login_all`）は拾えない。login_all の対象は
   「`error_msg` が無い未ログイン垢」だけで、休止垢には理由が入っている

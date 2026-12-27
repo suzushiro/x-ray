@@ -158,12 +158,12 @@ print("\n== 1件の失敗が全体を巻き込まないか ==")
 # twscrape 0.21.0 から、取得失敗は None ではなく専用例外で飛んでくる。
 # 監視対象1件の例外でループ全体が止まると、1垢の不調で全件が死ぬ。
 # 将来の破壊的変更でここが崩れたら気づけるよう、実物の例外クラスで試す。
-from twscrape import XClIdParseError, NoAccountError
+from twscrape import XClIdParseError, NoAccountError, UserParseError
 
 conn = db.get_conn()
 conn.execute("DELETE FROM accounts")
 conn.execute("DELETE FROM scrape_log")
-for _n in ("ng_parse", "ng_nopool", "ng_none"):
+for _n in ("ng_parse", "ng_user", "ng_none"):
     conn.execute("INSERT INTO accounts (screen_name, display_name, categories)"
                  " VALUES (?,?,?)", (_n, _n, '["test"]'))
 conn.commit(); conn.close()
@@ -185,8 +185,8 @@ class _FakeAPI:
     async def user_by_login(self, sn):
         if sn == "ng_parse":
             raise XClIdParseError("X web scripts not found")
-        if sn == "ng_nopool":
-            raise NoAccountError("no accounts available")
+        if sn == "ng_user":
+            raise UserParseError("User ng_user is unavailable")
         return None          # 0.21.0: None は「Xにデータが無い」の意味
 
     def user_tweets(self, *a, **k):
@@ -211,8 +211,8 @@ conn.close()
 check("例外が出ても3件すべて処理される", len(_rows) == 3, str(_rows))
 check("例外の型名がログに残る",
       _rows.get("ng_parse", "").startswith("XClIdParseError"), str(_rows.get("ng_parse")))
-check("プール枯渇も型名で分かる",
-      _rows.get("ng_nopool", "").startswith("NoAccountError"), str(_rows.get("ng_nopool")))
+check("別の例外も型名で分かる",
+      _rows.get("ng_user", "").startswith("UserParseError"), str(_rows.get("ng_user")))
 check("Noneはデータ無しとして扱う",
       _rows.get("ng_none") == "user not found", str(_rows.get("ng_none")))
 
@@ -282,6 +282,178 @@ check("pool.reactivate がある",
 check("relogin では休止垢を拾えない（login_all の対象外）",
       "error_msg IS NULL" in __import__("inspect").getsource(
           _RealAPI(os.environ["TWSCRAPE_DB"]).pool.login_all))
+
+print("\n== 凍結された垢（twscrape 0.22.0 / v79）==")
+# 0.22.0 は凍結垢を休止にせず、印を付けて行列を24時間ふさぐ。
+# 既定の API() のままだと全垢凍結で丸1日待ち続け、記録も残らない。
+# **本物の twscrape** を使い、X への要求だけ差し替えて確かめる。
+import importlib.metadata as _md
+import time as _time
+import twscrape.queue_client as _qc
+import health
+
+check("固定した版と入っている版が同じ",
+      f"twscrape=={_md.version('twscrape')}" in open(os.path.join(
+          os.path.dirname(os.path.abspath(__file__)), "..", "app",
+          "requirements.txt"), encoding="utf-8").read().splitlines(),
+      _md.version("twscrape"))
+
+_hits = {"n": 0}
+
+
+async def _req404(self, *a, **k):
+    _hits["n"] += 1
+    raise _qc.Repeated404Error("404 with every transaction ID")
+
+
+async def _suspended(self):
+    return True
+
+
+def _reset_logs():
+    cn = db.get_conn()
+    cn.execute("DELETE FROM run_log")
+    cn.execute("DELETE FROM scrape_log")
+    cn.commit(); cn.close()
+
+
+def _logs():
+    cn = db.get_conn()
+    r = [tuple(x) for x in cn.execute("SELECT status, message FROM run_log")]
+    s = [tuple(x) for x in cn.execute("SELECT screen_name, message FROM scrape_log")]
+    cn.close()
+    return r, s
+
+
+async def _bounded(coro, sec=20):
+    return await asyncio.wait_for(coro, sec)
+
+
+_COOKIE = "auth_token=aaa; ct0=bbb"
+_saved = (_qc.Ctx.req, _qc.Ctx.is_suspended, scraper.TWSCRAPE_DB, health.POOL_WAIT_MIN)
+# 毎回まっさらから。前回の凍結が残っていると結果が変わる
+import tempfile as _tf
+_sdir = _tf.mkdtemp(prefix="suspchk")
+scraper.TWSCRAPE_DB = os.path.join(_sdir, "pool_susp.db")
+
+
+def _leasable(name):
+    """本当に貸し出されるか。数え方だけでなく twscrape 自身に聞く。"""
+    async def go():
+        got = []
+        for q in health.POOL_QUEUES:
+            names = []
+            while (a := await _api.pool.get_for_queue(q)) is not None:
+                names.append(a.username)
+            for n in names:
+                await _api.pool.unlock(n, q)
+            got.append(name in names)
+        return all(got)
+    return asyncio.run(go())
+
+
+_qc.Ctx.req, _qc.Ctx.is_suspended = _req404, _suspended
+try:
+    _api = scraper.open_api()
+    check("空き待ちに上限がある",
+          _api.pool._wait_timeout == health.POOL_WAIT_MIN * 60
+          and _api.pool._raise_when_no_account, str(_api.pool._wait_timeout))
+    check("レート制限の15分は待てる長さ", health.POOL_WAIT_MIN > 15)
+
+    for _u in ("s1", "s2"):
+        asyncio.run(_api.pool.add_account_cookies(_u, _COOKIE))
+    check("健全なら2件とも使える",
+          health.pool_accounts(scraper.TWSCRAPE_DB)
+          == {"live": 2, "total": 2, "dead": 0, "blocked": 0})
+
+    # 使用中・レート制限の短いロックは凍結に数えない
+    asyncio.run(_api.pool.lock_until("s1", "UserTweets", int(_time.time()) + 900))
+    check("レート制限中は凍結に数えない",
+          health.pool_accounts(scraper.TWSCRAPE_DB)["blocked"] == 0)
+    asyncio.run(_api.pool.mark_restricted("s1"))
+    check("印だけ（検索だけ断られた垢）も凍結に数えない",
+          health.pool_accounts(scraper.TWSCRAPE_DB)["blocked"] == 0)
+    asyncio.run(scraper.release_accounts(_api, ["s1"]))
+
+    # 巡回の途中で全垢が凍結される。待ち時間だけ0にして結果を見る
+    health.POOL_WAIT_MIN = 0
+    _reset_logs()
+    try:
+        asyncio.run(_bounded(scraper.scrape_all()))
+        _done = True
+    except asyncio.TimeoutError:
+        _done = False
+    health.POOL_WAIT_MIN = _saved[3]
+    _runs, _acc = _logs()
+    check("全垢が凍結されても巡回が終わる", _done)
+    check("最初の1件で切り上げる（件数ぶん待たない）",
+          len(_acc) == 1 and _acc[0][1].startswith("NoAccountError"), str(_acc))
+    check("巡回の失敗として残る",
+          [r[0] for r in _runs] == ["run_error"], str(_runs))
+    check("画面の数え方でも使える0・凍結2",
+          health.pool_accounts(scraper.TWSCRAPE_DB)
+          == {"live": 0, "total": 2, "dead": 0, "blocked": 2},
+          str(health.pool_accounts(scraper.TWSCRAPE_DB)))
+
+    # 次の巡回は X に触らず、待たずに終わる
+    _reset_logs(); _hits["n"] = 0
+    try:
+        asyncio.run(_bounded(scraper.scrape_all()))
+        _done = True
+    except asyncio.TimeoutError:
+        _done = False
+    _runs, _acc = _logs()
+    check("次の巡回は待たずに終わる", _done and _hits["n"] == 0 and not _acc,
+          f"要求{_hits['n']} {_acc}")
+    check("凍結が理由だと分かる",
+          len(_runs) == 1 and "凍結" in _runs[0][1], str(_runs))
+
+    # reactivate で戻る（印だけでなく24時間のロックも外れる）
+    _argv = sys.argv
+    sys.argv = ["scraper.py", "reactivate"]
+    try:
+        asyncio.run(scraper.main())
+    finally:
+        sys.argv = _argv
+    check("reactivate で凍結垢が戻る",
+          health.pool_accounts(scraper.TWSCRAPE_DB)["live"] == 2,
+          str(health.pool_accounts(scraper.TWSCRAPE_DB)))
+
+    check("reactivate した垢が実際に貸し出される（ロックも外れる）",
+          _leasable("s1") and _leasable("s2"))
+
+    # クッキーの入れ直しでも戻る
+    async def _freeze():
+        await _api.pool.mark_restricted("s1")
+        for _q in health.POOL_QUEUES:
+            await _api.pool.lock_until("s1", _q, int(_time.time()) + 86400)
+    asyncio.run(_freeze())
+    check("片方だけ凍結なら1件使える",
+          health.pool_accounts(scraper.TWSCRAPE_DB)["live"] == 1)
+    _cf = f"{BASE}/cookies_susp.txt"
+    with open(_cf, "w") as _f:
+        _f.write(f"s1\t{_COOKIE}\n")
+    _old = os.environ.get("TWITTER_COOKIES_FILE")
+    os.environ["TWITTER_COOKIES_FILE"] = _cf
+    try:
+        asyncio.run(scraper.add_accounts_via_cookies(_api))
+    finally:
+        if _old is None:
+            os.environ.pop("TWITTER_COOKIES_FILE")
+        else:
+            os.environ["TWITTER_COOKIES_FILE"] = _old
+    check("クッキーを入れ直すと凍結垢が戻る",
+          health.pool_accounts(scraper.TWSCRAPE_DB)["live"] == 2
+          and _leasable("s1"))
+finally:
+    (_qc.Ctx.req, _qc.Ctx.is_suspended, scraper.TWSCRAPE_DB,
+     health.POOL_WAIT_MIN) = _saved
+
+_src = open(scraper.__file__, encoding="utf-8").read()
+import re as _re
+_said = set(_re.findall(r"scraper\.py ([a-z][a-z-]+)", _src))
+_have = set(_re.findall(r'sys\.argv\[1\] == "([a-z-]+)"', _src))
+check("案内しているサブコマンドが実在する", _said <= _have, str(_said - _have))
 
 print("\n== 全滅が続いたら間隔を空ける ==")
 # 2026-08 に X 側の変更で全87アカウントが落ち続けたとき、15分おきに

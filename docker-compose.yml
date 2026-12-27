@@ -123,6 +123,9 @@ services:
       # IG-Ray 統合。空にすると統合そのものが無効になる。
       IG_DB_PATH: "${IG_DB_PATH:-}"
       IG_CACHE_DIR: "${IG_CACHE_DIR:-/ig-data/cache}"
+      # 使える垢の枚数を画面に出すため（読むだけ）。v78まで渡し忘れていて、
+      # 右カラムの「使える垢」が本番では出ていなかった。
+      TWSCRAPE_DB: /data/accounts_pool.db
       TWITTER_COOKIES_FILE: /data/cookies.txt
       ACCOUNTS_JSON_PATH: /data/accounts.json
       # Tumblr投稿（API方式）

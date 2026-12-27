@@ -106,7 +106,7 @@ pool.close()
 health.panel_expire()
 p = health.panel(conn, db_path=os.environ["DB_PATH"],
                  pool_path=os.environ["TWSCRAPE_DB"])
-check("使える枚数", p["pool"] == {"live": 2, "total": 3, "dead": 1}, str(p["pool"]))
+check("使える枚数", p["pool"] == {"live": 2, "total": 3, "dead": 1, "blocked": 0}, str(p["pool"]))
 
 # 壊れたファイルを渡しても落ちない
 broken = os.path.join(BASE, "broken.db")

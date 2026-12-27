@@ -46,7 +46,7 @@ except ValueError:
 # 画面に出すバージョン。zipの採番と揃える（リリースのたびにここを上げる）。
 # APP_VERSION 環境変数で上書きできるので、手元で検証中の版に印を付けたいときは
 # compose の environment に書けばよい。
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "78"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "79"
 
 # 外部公開はしない。
 # Tumblr投稿をAPI方式に固定した時点（v35）で、一時公開URLを使う
@@ -368,7 +368,9 @@ def nav_alert():
         conn = db_ro()
         ig = (ig_bridge.health(conn, IG_INTERVAL_SEC, IG_STALE_INTERVALS)
               if ig_on() else None)
-        level = health.alert(conn, ig_health=ig)
+        level = health.alert(
+            conn, ig_health=ig,
+            pool=health.pool_accounts(os.environ.get("TWSCRAPE_DB")))
     except Exception:
         # 見張りの失敗で画面を落とさない。出さないほうに倒す
         level = None

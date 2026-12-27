@@ -57,9 +57,23 @@
             ・ <a href="/status" class="health-link">詳細 →</a>
         </div>
         {% endif %}
+        {# 凍結・休止で使える垢が減った知らせ。health.alert と同じ条件 #}
+        {% set pool = panel.pool if panel else None %}
+        {% set pool_out = pool and pool.total and not pool.live %}
+        {% if pool_out %}
+        <div class="health health-error">
+            🛑 使えるXアカウントがありません（登録{{ pool.total }}件：
+            休止 {{ pool.dead }}・凍結 {{ pool.blocked }}）
+            ・ <a href="/status" class="health-link">詳細 →</a>
+        </div>
+        {% elif pool and pool.blocked %}
+        <div class="health health-warn">
+            ⚠️ Xに凍結された垢が {{ pool.blocked }}件（残り {{ pool.live }}件で取得中）
+        </div>
+        {% endif %}
         {# 止まっているときは「正常稼働中」を出さない。
            止まっているのに緑が出るのが、気づけなかった原因そのもの。 #}
-        {% if health and not stale %}
+        {% if health and not stale and not pool_out %}
         {% set has_error = error_accounts|length > 0 %}
         <div class="health {% if has_error %}health-warn{% else %}health-ok{% endif %}">
             {% if has_error %}

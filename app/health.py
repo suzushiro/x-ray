@@ -89,15 +89,15 @@ def check_stale(conn):
 # 逆戻りする。なので判定はヘッダーの帯と同じ材料から作り、片方だけ
 # 直して食い違う、が起きないようにしてある（検査で突き合わせている）。
 
-def alert(conn, ig_health=None):
+def alert(conn, ig_health=None, pool=None):
     """
     いま出すべき警告の重さを返す。 "error" / "warn" / None。
 
     ヘッダーの帯に出る条件と**同じもの**を見る:
       error … 取得が止まっている／IGが止まっている・ログイン失敗／
-              回線分離で取得停止
+              回線分離で取得停止／使えるXアカウントが0件
       warn  … 連続でエラーを出しているアカウントがある／
-              出口IPが変わった／IGの出口が怪しい
+              出口IPが変わった／IGの出口が怪しい／凍結された垢がある
     """
     level = None
 
@@ -108,6 +108,12 @@ def alert(conn, ig_health=None):
 
     if check_stale(conn):
         raise_to("error")
+
+    if pool and pool["total"]:
+        if not pool["live"]:
+            raise_to("error")
+        elif pool["blocked"]:
+            raise_to("warn")
 
     if ig_health:
         if ig_health.get("stale") or ig_health.get("login"):
@@ -153,9 +159,25 @@ _panel_cache = {"at": 0.0, "data": None, "key": None}
 _panel_lock = threading.Lock()
 
 
-def _pool_accounts(pool_path):
+# X-Ray が使う twscrape の行列。どちらか片方でも塞がると1周できない
+POOL_QUEUES = ("UserByScreenName", "UserTweets")
+
+# 取得側が空きを待つ上限（分）。レート制限や使用中のロックは15分ほどで
+# 解けるので、それより少し長くとる。
+POOL_WAIT_MIN = 20
+
+
+def pool_accounts(pool_path):
     """
     twscrape のアカウント表から、使える枚数を数える。
+    画面（panel / alert）と巡回（scraper.py）が**同じ数え方**をする。
+
+    0.22.0 から、X に凍結された垢は休止にならず `restricted` の印が付き、
+    断られた行列だけ24時間ふさがれる。active は 1 のままなので、
+    active だけ数えると**凍結垢が「使える」に化ける**。
+      blocked … 印があり、X-Ray の使う行列が当分ふさがっている垢
+    印だけでは数えない。検索だけ断られて、プロフィールと投稿は
+    読める垢もあるため。待てば解ける長さのロックも数えない。
 
     0.21.1 から、クッキーが通らない垢は再試行されず休止になる。
     黙って減るので画面に出す。表が無い・読めないときは None
@@ -166,16 +188,30 @@ def _pool_accounts(pool_path):
     try:
         conn = sqlite3.connect(f"file:{pool_path}?mode=ro", uri=True, timeout=1.0)
         try:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(accounts)")}
+            if not cols:
+                return None
+            # worker が 0.22.0 で一度も開いていない DB には列が無い
+            blocked = "0"
+            if {"restricted", "locks"} <= cols:
+                shut = " OR ".join(
+                    f"json_extract(locks, '$.{q}')"
+                    f" > datetime('now', '+{POOL_WAIT_MIN} minutes')"
+                    for q in POOL_QUEUES)
+                blocked = f"COALESCE(restricted AND ({shut}), 0)"
             rows = conn.execute(
-                "SELECT COALESCE(active, 0) AS a, COUNT(*) AS n"
-                " FROM accounts GROUP BY a").fetchall()
+                f"SELECT COALESCE(active, 0) AS a, {blocked} AS b, COUNT(*) AS n"
+                " FROM accounts GROUP BY a, b").fetchall()
         finally:
             conn.close()
     except sqlite3.Error:
         return None
-    live = sum(n for a, n in rows if a)
-    total = sum(n for _, n in rows)
-    return {"live": live, "total": total, "dead": total - live}
+    return {
+        "live": sum(n for a, b, n in rows if a and not b),
+        "total": sum(n for _, _, n in rows),
+        "dead": sum(n for a, _, n in rows if not a),
+        "blocked": sum(n for a, b, n in rows if a and b),
+    }
 
 
 def panel(conn, db_path=None, pool_path=None, recent=None):
@@ -222,7 +258,7 @@ def panel(conn, db_path=None, pool_path=None, recent=None):
             f" AND media_json != '[]' AND {fetched} >= {jst_today}"),
         "bookmarks": one("SELECT COUNT(*) FROM bookmarks"),
         "accounts": one("SELECT COUNT(*) FROM accounts"),
-        "pool": _pool_accounts(pool_path),
+        "pool": pool_accounts(pool_path),
         "disk": None,
     }
 

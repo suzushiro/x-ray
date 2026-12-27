@@ -226,6 +226,7 @@ DB の作り替えが要る版では、その都度リリース時に書く。
 | 症状 | まず見る |
 |---|---|
 | 投稿が増えない | Status の「直近1h」。垢が死んでいれば `relogin` / `reactivate` |
+| 「Xに凍結された垢が…」 | X にログインして解除 → `reactivate`。放っておくと24時間ごとに試し直す |
 | 「取得が止まっています」 | worker のログ。クッキー切れが大半 |
 | `database is locked` | [docs/operations.md](docs/operations.md) |
 | 画像が出ない | Storage の使用量。キャッシュを消しすぎていないか |

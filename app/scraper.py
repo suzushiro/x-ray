@@ -17,14 +17,15 @@ import sqlite3
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from twscrape import API, gather
+from twscrape import API, NoAccountError, gather
 from twscrape.logger import set_log_level
 
 from db import DB_PATH, get_conn, init_db
+import health              # 垢の数え方を画面とそろえる（v79）
 import notify              # n8n への通知（v68）
 
 # 通知の中身に入れる版。画面側と同じ既定値にしておく
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "78"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "79"
 from cache_utils import (
     CACHE_DIR,
     IMAGES_DIR,
@@ -221,6 +222,10 @@ async def add_accounts_via_cookies(api: API):
     with open(cookies_file) as f:
         lines = [l.strip() for l in f if l.strip() and not l.startswith("#")]
 
+    # 凍結の印が付いていた垢は、入れ直したら試し直せるようにする
+    flagged = {a["username"] for a in await api.pool.accounts_info()
+               if a.get("restricted")}
+
     success = 0
     for line in lines:
         parts = line.split("\t", 1)
@@ -230,6 +235,8 @@ async def add_accounts_via_cookies(api: API):
         username, cookie_str = parts
         try:
             await api.pool.add_account_cookies(username, cookie_str.strip())
+            if username in flagged:
+                await release_accounts(api, [username])
             print(f"[+] クッキーでアカウント登録: {username}")
             success += 1
         except Exception as e:
@@ -514,8 +521,36 @@ def get_all_screen_names():
     return [r["screen_name"] for r in rows]
 
 
+def open_api() -> API:
+    """
+    twscrape を開く。**空き待ちに上限を付ける**（v79）。
+
+    既定のままだと、使える垢が無いとき空くまで無限に待つ。0.22.0 は凍結された
+    垢を24時間ふさぐので、全垢が凍結されると巡回が丸1日固まり、
+    その間の cron も flock で始まらず、エラーも残らない。
+    レート制限（15分ほど）は今までどおり待ち、それを超えたら例外にする。
+    """
+    return API(TWSCRAPE_DB, raise_when_no_account=True,
+               wait_timeout=health.POOL_WAIT_MIN * 60)
+
+
+async def release_accounts(api, usernames):
+    """
+    凍結の印と、それに伴う24時間のロックを外す。
+
+    twscrape の reactivate は印だけを消し、add_account_cookies は印にも
+    ロックにも触らない。ロックが残ると、解除したのに丸1日使われない。
+    """
+    if not usernames:
+        return
+    await api.pool.reactivate(usernames)
+    for name in usernames:
+        for q in health.POOL_QUEUES:
+            await api.pool.unlock(name, q)
+
+
 async def scrape_all():
-    api = API(TWSCRAPE_DB)
+    api = open_api()
 
     accounts = await api.pool.accounts_info()
     if not accounts:
@@ -539,12 +574,28 @@ async def scrape_all():
                   f"{a.get('error_msg') or '理由の記録なし'}")
         if len(dead) > 5:
             print(f"    ほか{len(dead) - 5}件")
+    # 凍結は active のまま印だけ付く（0.22.0）。画面と同じ数え方で見る
+    pool = health.pool_accounts(TWSCRAPE_DB) or {}
+    if pool.get("blocked"):
+        print(f"[!] Xに凍結された垢が {pool['blocked']}件あります"
+              f"（実際に使えるのは {pool['live']}件）")
+    if usable and pool.get("total") and not pool["live"]:
+        msg = (f"使えるXアカウントが0件（凍結 {pool['blocked']}件・"
+               f"休止 {pool['dead']}件）。Xで凍結を解除してください")
+        print(f"[!] {msg}")
+        print("    解除したら: docker exec -it x-ray-worker python scraper.py reactivate")
+        print("    放っておいても、24時間たつと1回だけ試し直します")
+        try:
+            log_run(RUN_KIND, "run_error", msg)
+        except Exception as e:
+            print(f"[!] 記録に失敗: {type(e).__name__}: {e}")
+        return
     if not usable:
         msg = (f"使えるXアカウントが0件（登録{len(accounts)}件は全て休止中）。"
                "クッキーを入れ直してください")
         print(f"[!] {msg}")
         print("    1) data/cookies.txt を新しい auth_token / ct0 で書き換える")
-        print("    2) docker exec -it x-ray-worker python scraper.py cookies")
+        print("    2) docker exec -it x-ray-worker python scraper.py add-cookies")
         print("       （入れ直すと active に戻る）")
         try:
             log_run(RUN_KIND, "run_error", msg)
@@ -601,9 +652,18 @@ async def scrape_all():
             ok_count += 1
             print(f"[+] {screen_name}: {len(tweets)}件取得 (新規{new_count}件)")
 
+        except NoAccountError as e:
+            # 待っても空かなかった。残りも同じ待ちを繰り返すだけなので
+            # ここで切り上げる（1件20分 × 監視対象ぶん待つことになる）。
+            detail = f"{type(e).__name__}: {e}"
+            log_result(screen_name, "error", detail)
+            print(f"[!] {screen_name}: {detail}")
+            print("[!] 使える垢が空かないため、この回はここで終わります")
+            break
+
         except Exception as e:
             # twscrape 0.21.0 から、取得失敗やパース失敗は None を返すのではなく
-            # 例外（XClIdParseError / UserParseError / NoAccountError など）で飛んでくる。
+            # 例外（XClIdParseError / UserParseError など）で飛んでくる。
             # 型名が原因の切り分けそのものなので必ず残す。
             # 旧版は Cloudflare に弾かれても "user not found" としか出ず、
             # 障害の原因を誤認する一因になった。
@@ -892,7 +952,7 @@ async def main():
     if not check_db_writable():
         sys.exit(1)
     init_db()
-    api = API(TWSCRAPE_DB)
+    api = open_api()
 
     if len(sys.argv) > 1 and sys.argv[1] == "add-accounts":
         await add_accounts_from_file(api)
@@ -925,17 +985,18 @@ async def main():
         # **クッキーを入れ直さずにこれだけやっても直らない。**
         # 休止の理由はたいていクッキー切れ（0.21.1 から再試行せず休ませる）
         # で、同じクッキーのまま戻せばまた同じ理由で休むだけ。
-        # `cookies` で入れ直せば自動で active に戻るので、
+        # `add-cookies` で入れ直せば自動で active に戻るので、
         # これは「凍結が解けた垢を手で戻す」ための出口。
+        # 凍結の印（0.22.0）は active のまま付くので、そちらも拾う。
         info = await api.pool.accounts_info()
-        dead = [a["username"] for a in info if not a.get("active")]
+        dead = [a["username"] for a in info if not a.get("active") or a.get("restricted")]
         if not dead:
-            print("[+] 休止中のアカウントはありません")
+            print("[+] 休止中・凍結のアカウントはありません")
             return
-        await api.pool.reactivate(dead)
+        await release_accounts(api, dead)
         print(f"[+] {len(dead)}件を復帰させました: {', '.join(dead[:10])}"
               + (f" ほか{len(dead) - 10}件" if len(dead) > 10 else ""))
-        print("    クッキー切れが理由なら、入れ直さない限りまた休みます")
+        print("    クッキー切れや凍結が直っていなければ、またすぐ止まります")
         return
 
     # 全滅が続いているときは間隔を空ける。
