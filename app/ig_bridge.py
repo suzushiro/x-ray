@@ -45,6 +45,38 @@ IG_CACHE_DIR = os.environ.get("IG_CACHE_DIR", "").strip()
 _DB_NAMES = ("ig_ray.db", "insta_ray.db")
 
 
+def _looks_like_ig_db(path):
+    """
+    そのファイルが**本物のIGのDBか**。中身を見て決める。
+
+    名前だけで選ぶと、**0バイトのファイルが1つ置かれるだけで
+    IGの投稿が全部消えて見える**。_DB_NAMES は新しい名前を優先するので、
+    `ig_ray.db` という空ファイルが本物の `insta_ray.db` を覆い隠す。
+    しかも画面には「DBが無い」とも出ず、ただ0件になる（実際にやった）。
+
+    開くときは **mode=ro**。ふつうに connect すると、無いパスに
+    空のDBを**作ってしまう**（この事故の原因そのもの）。
+    """
+    try:
+        if os.path.getsize(path) == 0:
+            return False
+        # **mode=rw であって ro ではない。** 無いパスでも作らないのは同じだが、
+        # ro は WAL のDBで -shm を作れず「開けない」で落ちることがある
+        # （compose で :ro マウントを禁じているのと同じ理由）。
+        # ro にすると、**本物のDBを「IGのDBではない」と誤判定して飛ばす**。
+        conn = sqlite3.connect(f"file:{path}?mode=rw", uri=True, timeout=2)
+        try:
+            row = conn.execute(
+                "SELECT name FROM sqlite_master"
+                " WHERE type='table' AND name='posts'").fetchone()
+            return row is not None
+        finally:
+            conn.close()
+    except Exception:
+        # 読めないものは本物でも使えない。次の候補へ
+        return False
+
+
 def _resolve_db_path(configured, cache_dir):
     """
     実際に読むDBのパスを決める。戻り値は (パス, 画面に出す理由)。
@@ -52,8 +84,14 @@ def _resolve_db_path(configured, cache_dir):
     パスが決まらなかったときだけ理由を返す。黙って無効になると
     「設定したのに出ない」の原因が画面から分からない。
     """
+    skipped = []
+
     if configured and os.path.isfile(configured):
-        return configured, ""
+        if _looks_like_ig_db(configured):
+            return configured, ""
+        # 指定されていても、中身が無ければ使えない。探索に回す
+        skipped.append(configured)
+        print(f"[!] IG: 指定の {configured} は IGのDBに見えないので使いません")
 
     # 探す場所: 指定があればその隣、無ければキャッシュの親（＝マウント先）
     roots = []
@@ -69,16 +107,27 @@ def _resolve_db_path(configured, cache_dir):
             continue
         for name in _DB_NAMES:
             cand = os.path.join(root, name)
-            if os.path.isfile(cand):
-                if configured and cand != configured:
-                    print(f"[*] IG: 指定の {configured} が無いので "
-                          f"{cand} を使います")
-                return cand, ""
+            if not os.path.isfile(cand) or cand in skipped:
+                continue
+            if not _looks_like_ig_db(cand):
+                # 空ファイルに本物を覆い隠させない。**飛ばしたことは言う**
+                skipped.append(cand)
+                print(f"[!] IG: {cand} は IGのDBに見えないので飛ばします")
+                continue
+            if configured and cand != configured:
+                print(f"[*] IG: 指定の {configured} が使えないので "
+                      f"{cand} を使います")
+            return cand, ""
 
+    hint = ""
+    if skipped:
+        hint = ("。IGのDBに見えないファイルを飛ばしました: "
+                + " / ".join(skipped))
     if configured:
         return "", (f"{configured} が見つかりません"
-                    f"（{' / '.join(_DB_NAMES)} も探しましたが見当たりません）")
-    return "", "IG_DB_PATH が未設定で、DBも自動で見つかりませんでした"
+                    f"（{' / '.join(_DB_NAMES)} も探しましたが見当たりません）"
+                    + hint)
+    return "", ("IG_DB_PATH が未設定で、DBも自動で見つかりませんでした" + hint)
 
 
 IG_DB_PATH, IG_DB_REASON = _resolve_db_path(_CONFIGURED_DB_PATH, IG_CACHE_DIR)
@@ -150,10 +199,45 @@ def attach(conn):
         return False
 
 
+def is_attached(conn):
+    """
+    この接続に ig のDBが繋がっているか。
+
+    `attach()` の戻り値を flask の g に持たせる方式だと、テストやCLIから
+    素の接続を渡したときに答えが出せない。接続自体に聞く。
+    sqlite3.Connection には属性を付けられない（__dict__ が無い）ので、
+    接続に印を付ける方式も取れず、PRAGMA で見るのが素直。
+    """
+    try:
+        return any(r[1] == SCHEMA for r in conn.execute("PRAGMA database_list"))
+    except Exception:
+        return False
+
+
 def _columns(conn, table):
+    """
+    列名の集合。**ATTACH 済みの読み取り用接続**を前提にする。
+
+    書き込み用接続（write_conn）には ATTACH が無いので、こちらを渡すと
+    PRAGMA が失敗して**黙って空集合**になる。空集合は「列が無い」と
+    区別できないので、呼び出し側が「このDBは対応していません」という
+    誤った判定をする（実際にそれを書いた）。書き込み側では
+    columns_of(conn, table) を使うこと。
+    """
+    return columns_of(conn, table, SCHEMA)
+
+
+def columns_of(conn, table, schema=None):
+    """
+    列名の集合。schema を省くと接続の既定（main）を見る。
+
+    ATTACH の有無で呼び分けられるよう、読み取り用／書き込み用の
+    どちらでも使える形にしてある。
+    """
+    prefix = f"{schema}." if schema else ""
     try:
         return {r[1] for r in conn.execute(
-            f"PRAGMA {SCHEMA}.table_info({table})")}
+            f"PRAGMA {prefix}table_info({table})")}
     except Exception:
         return set()
 
@@ -193,57 +277,20 @@ def hidden_owner_sql(conn, column="p.owner_username"):
 
 def select_sql(conn, category="all", show_r18=False, require_media=False):
     """
-    IG の投稿を **X-Ray の tweets JOIN accounts と同じ列並び**で返す SELECT。
+    IG の投稿を **共通の列並び**で返す SELECT。
 
-    タイムラインで X の投稿と UNION ALL するためのもので、列の順序と名前は
-    呼び出し側（web.py の X 側 SELECT）と1対1で対応させること。
+    列の射影と絞り込みは `sources.IgSource` が持つ。以前はこの関数が
+    17列の射影を直書きしていて、同じ射影が /search と IGユーザーページにも
+    複製されていた（計3箇所）。列を1つ足すと3箇所直す必要があり、
+    実際に `quoted_json` を落として引用RTが壊れたことがある。
 
-    メディアはここでは組み立てない。`media_json` は ig-ray の dict 配列の
-    ままで、ローカル画像は media_index にあるので、ページ分の行が確定して
-    から `attach_media()` でまとめて解決する（1行ずつ引くと N+1 になる）。
+    互換のために残してある薄い入口。新しい呼び出しは
+    `sources.by_name("ig").timeline_sql(...)` を使うこと。
     """
-    hide_sql, hide_params = hidden_owner_sql(conn)
-    clauses = [hide_sql] if hide_sql else []
-    params = list(hide_params)
-
-    # カテゴリの絞り込みは X-Ray 側と同じ規則にする。
-    # ig-ray の categories_json も同じ「JSON配列の文字列」なので LIKE が効く。
-    if category == "all":
-        if not show_r18:
-            clauses.append("COALESCE(a.categories_json,'') NOT LIKE '%\"R18\"%'")
-    else:
-        clauses.append("a.categories_json LIKE ?")
-        params.append(f'%"{category}"%')
-
-    if require_media:
-        clauses.append("p.media_json IS NOT NULL AND p.media_json != '[]'")
-
-    where = ("WHERE " + " AND ".join(clauses) + " ") if clauses else ""
-    sql = f"""
-        SELECT
-            'ig'                                  AS source,
-            '{ID_PREFIX}' || p.shortcode          AS tweet_id,
-            p.owner_username                      AS screen_name,
-            a.full_name                           AS display_name,
-            p.caption                             AS content,
-            p.date_utc                            AS created_at,
-            '{POST_URL_PREFIX}' || p.shortcode || '/' AS url,
-            p.likes                               AS like_count,
-            0                                     AS retweet_count,
-            p.comments                            AS reply_count,
-            p.media_json                          AS media_json,
-            NULL                                  AS video_json,
-            NULL                                  AS local_media_json,
-            a.categories_json                     AS categories,
-            a.profile_pic_local                   AS profile_image_url,
-            NULL                                  AS reply_to_tweet_id,
-            -- IGに引用RTの概念は無い。列数と並びをX側に合わせるためのNULL。
-            NULL                                  AS quoted_json
-        FROM {SCHEMA}.posts p
-        LEFT JOIN {SCHEMA}.accounts a ON p.owner_username = a.username
-        {where}
-    """
-    return sql, params
+    import sources
+    return sources.by_name("ig").timeline_sql(
+        conn, category=category, show_r18=show_r18,
+        require_media=require_media)
 
 
 def cache_rel(local_path):
@@ -284,7 +331,7 @@ def cache_url(local_path):
     ig-ray の local_path を X-Ray が配信できるURLに直す。
 
     ig-ray 自身も `/cache/` で配っているが、**X-Ray の `/cache/` と衝突する**
-    ので、こちらでは `/ig-cache/` に載せ替える。
+    ので、こちらでは `/media/ig/` に載せ替える。
     実体が無いときは None を返し、呼び出し側はリモートURLに落ちる。
     """
     rel = cache_rel(local_path)
@@ -294,7 +341,7 @@ def cache_url(local_path):
         return None          # ディレクトリトラバーサル防止
     if not os.path.exists(os.path.join(IG_CACHE_DIR, rel)):
         return None
-    return "/ig-cache/" + rel
+    return "/media/ig/" + rel
 
 
 def local_file(local_path):
@@ -422,30 +469,9 @@ def post_info(conn, tweet_id, indices=None):
             "owner": row["owner_username"] or ""}
 
 
-def legacy_preset(conn, owner):
-    """
-    ig-ray 側に覚えてあるキャプション／タグ（4.20 の tumblr_presets）。
-
-    X-Ray に同じ仕組みがあるので本来は X-Ray 側に持つが、
-    **ig-ray で既に編集したぶんを捨てない**ための読み取り専用の引き継ぎ。
-    X-Ray 側に無いときだけ使う。無ければ None。
-    """
-    if not owner:
-        return None
-    try:
-        r = conn.execute(
-            f"SELECT caption, tags FROM {SCHEMA}.tumblr_presets "
-            "WHERE owner_username=?", (owner,)).fetchone()
-    except Exception:
-        return None          # 古い ig-ray にはこのテーブルが無い
-    if not r:
-        return None
-    return {"caption": r["caption"] or "", "tags": r["tags"] or ""}
-
-
 def write_conn():
     """
-    **書き込み用**の接続。ミュートの切り替えだけに使う。
+    **書き込み用**の接続。ミュートの切り替えと監視対象の管理に使う。
 
     読み取り用（attach + query_only）とは別にする。読む側を書き込み可に
     すると、表示経路のバグが ig-ray のデータを壊しうる。
@@ -524,12 +550,19 @@ def muted_accounts(conn):
 
 
 # ig-ray が scrape_log に使う擬似アカウント名と、成功とみなすステータス。
-# **ここは ig/app/db.py と揃える。** 向こうに新しいステータスが増えたら
+# **ここは ig-app/app/db.py と揃える。** 向こうに新しいステータスが増えたら
 # ここにも足さないと「成功しているのに止まって見える」になる。
 LOG_EGRESS = "__egress__"
 LOG_LOGIN = "__login__"
 PSEUDO_ACCOUNTS = (LOG_EGRESS, LOG_LOGIN)
 OK_STATUSES = ("ok", "ok_degraded", "backfill_done")
+
+# **異常を「OK一覧に無いもの」で判定しない。**
+# 引き算で判定すると、上流が新しい"正常"ステータスを足すたびに誤報になる。
+# 実際 login_ok（ログイン失敗からの復帰を記録する行）を失敗として表示した。
+# 追加するときは ig-app/app/ 側の log_scrape を grep して拾うこと。
+BAD_LOGIN_STATUSES = ("login_error",)
+BAD_EGRESS_STATUSES = ("egress_warn", "egress_error")
 
 
 def health(conn, interval_sec=21600.0, stale_intervals=3.0):
@@ -546,12 +579,14 @@ def health(conn, interval_sec=21600.0, stale_intervals=3.0):
     """
     out = {"egress": None, "login": None, "stale": None}
     try:
-        for key, name in (("egress", LOG_EGRESS), ("login", LOG_LOGIN)):
+        for key, name, bad in (("egress", LOG_EGRESS, BAD_EGRESS_STATUSES),
+                               ("login", LOG_LOGIN, BAD_LOGIN_STATUSES)):
             r = conn.execute(
                 f"SELECT status, message, ended_at FROM {SCHEMA}.scrape_log "
                 "WHERE username = ? AND ended_at > datetime('now','-12 hours') "
                 "ORDER BY ended_at DESC LIMIT 1", (name,)).fetchone()
-            if r and r["status"] not in OK_STATUSES:
+            # 最新の1件だけを見る。復帰（login_ok）が最新なら何も出さない。
+            if r and r["status"] in bad:
                 out[key] = {"status": r["status"],
                             "message": (r["message"] or "")[:300],
                             "at": r["ended_at"]}
@@ -584,6 +619,50 @@ def health(conn, interval_sec=21600.0, stale_intervals=3.0):
         print(f"[!] IGの状態を読めません: {type(e).__name__}: {e}")
         return None
     return out
+
+
+def backfill_jobs(conn):
+    """
+    過去投稿のさかのぼり取得（バックフィル）の進み具合。読めなければ []。
+
+    ig-ray のCLI（`backfill list`）しか見る手段がなく、「止まっているのに
+    気づかない」をやりやすい。X-Ray の画面に出すために読むだけの一覧。
+
+    列は ig-ray 側の版で増減するので、ある列だけを読む。無い列を
+    名指しすると一覧ごと空になる（ミュート一覧で一度踏んだ）。
+    """
+    cols = _columns(conn, "backfill_jobs")
+    if not cols or "username" not in cols:
+        return []
+
+    def col(name, default="NULL"):
+        return name if name in cols else f"{default} AS {name}"
+
+    sel = ", ".join([
+        "username",
+        col("status", "'?'"),
+        col("posts_seen", "0"),
+        col("posts_saved", "0"),
+        col("media_saved", "0"),
+        col("pages", "0"),
+        col("oldest_date", "''"),
+        col("message", "''"),
+        col("updated_at", "''"),
+        col("completed_at", "''"),
+    ])
+    order = "status, username" if "status" in cols else "username"
+    try:
+        cur = conn.execute(
+            f"SELECT {sel} FROM {SCHEMA}.backfill_jobs ORDER BY {order}")
+        rows = cur.fetchall()
+    except sqlite3.Error:
+        return []
+    # dict(row) に頼らない。呼び出し側が row_factory を立てていないと
+    # dict(tuple) が TypeError になり、それを握って**静かに空**を返す形に
+    # なっていた（一覧が出ないのに原因が分からない、の典型）。
+    # 列名は cursor.description から取れるので、接続の設定に依存させない。
+    names = [d[0] for d in cur.description]
+    return [dict(zip(names, r)) for r in rows]
 
 
 def stats(conn):

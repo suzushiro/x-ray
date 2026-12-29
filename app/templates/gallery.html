@@ -2,20 +2,26 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>ギャラリー - X-Ray</title>
-<script>(function(){const t=localStorage.getItem('xray-theme')||'light';document.documentElement.setAttribute('data-theme',t);})();</script>
+<title>Gallery - X-Ray</title>
+{% include '_theme.html' %}
 {% include '_style.html' %}
 </head>
 <body>
-<header>
-    <div class="header-left"><h1>🖼 ギャラリー</h1>
-    <div class="meta">{{ items|length }}枚表示中</div></div>
-    <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
-</header>
 {% set src_base = '/gallery?category=' ~ current_category ~ ('&r18=1' if show_r18 else '') %}
 {% set active_page = 'gallery' %}
+<header>
+    <div class="header-left"><h1>Gallery</h1>
+    <div class="meta">{{ items|length }}枚表示中</div></div>
+    {% include '_src_select.html' %}
+    <button class="theme-btn" onclick="toggleTheme()" id="theme-btn">🌙 ダーク</button>
+</header>
 {% include '_nav.html' %}
 
+{# 横に長い帯。見切れていることが分かるよう、両端に送りの
+   ボタンと影を出す（JSが幅を見て出し入れする）。 #}
+<div class="tabs-wrap">
+<button class="tabs-arrow tabs-prev" type="button" aria-label="前のカテゴリへ"
+        onclick="scrollTabs(this, -1)">‹</button>
 <nav class="tabs">
     <a href="/gallery?category=all&source={{ current_source }}{% if show_r18 %}&r18=1{% endif %}" class="tab {% if current_category=='all' %}active{% endif %}">すべて</a>
     {% for cat in categories %}
@@ -23,10 +29,14 @@
     <a href="/gallery?category={{ cat }}&source={{ current_source }}{% if show_r18 %}&r18=1{% endif %}" class="tab {% if current_category==cat %}active{% endif %}">{{ cat }}</a>
     {% endif %}
     {% endfor %}
+    <a href="/gallery?kind=video" class="tab" style="margin-left:8px">動画</a>
     <a href="/gallery?category={{ current_category }}&source={{ current_source }}{% if not show_r18 %}&r18=1{% endif %}" class="r18-toggle {% if show_r18 %}on{% endif %}" style="margin-left:8px">
         {% if show_r18 %}🔞 R18 ON{% else %}🔞 R18 OFF{% endif %}
     </a>
 </nav>
+<button class="tabs-arrow tabs-next" type="button" aria-label="次のカテゴリへ"
+        onclick="scrollTabs(this, 1)">›</button>
+</div>
 
 {% if items %}
 <div class="gallery-grid" id="feed">

@@ -13,13 +13,19 @@ import os
 import shutil
 import sys
 import hashlib
+import sqlite3
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-from twscrape import API, gather
+from twscrape import API, NoAccountError, gather
 from twscrape.logger import set_log_level
 
 from db import DB_PATH, get_conn, init_db
+import health              # 垢の数え方を画面とそろえる（v79）
+import notify              # n8n への通知（v68）
+
+# 通知の中身に入れる版。画面側と同じ既定値にしておく
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "80-b1"
 from cache_utils import (
     CACHE_DIR,
     IMAGES_DIR,
@@ -216,6 +222,10 @@ async def add_accounts_via_cookies(api: API):
     with open(cookies_file) as f:
         lines = [l.strip() for l in f if l.strip() and not l.startswith("#")]
 
+    # 凍結の印が付いていた垢は、入れ直したら試し直せるようにする
+    flagged = {a["username"] for a in await api.pool.accounts_info()
+               if a.get("restricted")}
+
     success = 0
     for line in lines:
         parts = line.split("\t", 1)
@@ -225,6 +235,8 @@ async def add_accounts_via_cookies(api: API):
         username, cookie_str = parts
         try:
             await api.pool.add_account_cookies(username, cookie_str.strip())
+            if username in flagged:
+                await release_accounts(api, [username])
             print(f"[+] クッキーでアカウント登録: {username}")
             success += 1
         except Exception as e:
@@ -283,9 +295,16 @@ async def add_accounts_from_file(api: API):
 
 
 def save_tweets(screen_name: str, tweets: list):
+    """
+    保存して (新規件数, 新規だったものの一覧) を返す。
+
+    一覧は通知（notify）が使う。**更新しただけの行を混ぜないこと。**
+    いいね数は巡回のたびに動くので、混ぜると同じ投稿で何度も鳴る。
+    """
     conn = get_conn()
     cur = conn.cursor()
     new_count = 0
+    fresh = []
 
     # アカウントのカテゴリで永続/キャッシュを判定
     cats = get_account_categories(conn, screen_name)
@@ -299,9 +318,22 @@ def save_tweets(screen_name: str, tweets: list):
             photo_urls = [p.url for p in t.media.photos]
         if t.media and t.media.videos:
             for v in t.media.videos:
+                # mp4のURLも控える（v77）。**バイトは落とさない。**
+                # 落とすのは再生ボタンが押されたときだけ（app/videos.py）。
+                # ここで控えておかないと、押された時点で
+                # 「どこから落とすか」が分からない。
+                variants = []
+                for x in (v.variants or []):
+                    if str(x.contentType).endswith("mp4") and x.url:
+                        variants.append({"url": x.url,
+                                         "bitrate": int(x.bitrate or 0),
+                                         "type": x.contentType})
+                variants.sort(key=lambda d: -d["bitrate"])
                 video_items.append({
                     "thumb": v.thumbnailUrl,
                     "url": t.url,
+                    "duration": int(getattr(v, "duration", 0) or 0),
+                    "variants": variants,
                 })
 
         # 画像をローカル保存（オリジナルサイズ）
@@ -348,6 +380,13 @@ def save_tweets(screen_name: str, tweets: list):
             }
             quoted_json = json.dumps(quoted, ensure_ascii=False)
 
+        # 入れる前に在るかを見る。upsert のあとの rowcount / lastrowid では
+        # 挿入と更新を区別できない（SQLiteはどちらも rowcount=1 を返し、
+        # lastrowid は前の挿入の値が残る）。主キー照会なので安い。
+        existed = cur.execute(
+            "SELECT 1 FROM tweets WHERE tweet_id=?", (str(t.id),)
+        ).fetchone() is not None
+
         cur.execute("""
         INSERT INTO tweets
         (tweet_id, screen_name, content, created_at, url,
@@ -376,23 +415,26 @@ def save_tweets(screen_name: str, tweets: list):
             quoted_json,
             datetime.now(timezone.utc).isoformat(),
         ))
-        is_new = cur.rowcount and cur.lastrowid
-        if is_new:
+        if not existed:
             new_count += 1
+            fresh.append({
+                "tweet_id": str(t.id),
+                "screen_name": screen_name,
+                "content": t.rawContent,
+                "url": t.url,
+                "created_at": t.date.isoformat(),
+                "media_count": len(photo_urls) + len(video_items),
+            })
 
-        # FTS5に同期（重複を避けるため一旦削除して挿入）
-        try:
-            cur.execute("DELETE FROM tweets_fts WHERE tweet_id = ?", (str(t.id),))
-            cur.execute("""
-                INSERT INTO tweets_fts (tweet_id, content, screen_name, display_name)
-                VALUES (?, ?, ?, ?)
-            """, (str(t.id), t.rawContent or "", screen_name, ""))
-        except Exception:
-            pass  # FTS非対応環境では無視
+        # 全文検索の索引（tweets_fts）への同期は v58 で撤去した。
+        # 既定のトークナイザが日本語の部分一致を1件も返さないので
+        # 検索では使えず、索引は tweets 本体より大きかった
+        # （23万行で本体25MBに対し30MB）。検索は本文のLIKEで足りる
+        # （同規模で LIMIT 付き 0.1ms）。
 
     conn.commit()
     conn.close()
-    return new_count
+    return new_count, fresh
 
 
 def log_result(screen_name, status, message="", new_tweets=0):
@@ -403,6 +445,26 @@ def log_result(screen_name, status, message="", new_tweets=0):
     """, (datetime.now(timezone.utc).isoformat(), screen_name, status, message, new_tweets))
     conn.commit()
     conn.close()
+
+
+def log_run(kind, status, message=""):
+    """
+    巡回そのもの／出口IPの状態を残す。アカウント単位ではないもの。
+
+    以前は scrape_log の screen_name に `__run__` / `__egress__` という
+    擬似アカウント名で相乗りさせていた。アカウント名の列にアカウントで
+    ないものが入るので、一覧や「最後に取れた時刻」から除く条件を
+    全クエリに配る必要があり、その条件を書き損じて画面を500にした。
+    """
+    conn = get_conn()
+    try:
+        conn.execute("""
+            INSERT INTO run_log (run_at, kind, status, message)
+            VALUES (?, ?, ?, ?)
+        """, (datetime.now(timezone.utc).isoformat(), kind, status, message))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 SCRAPE_LOG_RETENTION_DAYS = int(os.environ.get("SCRAPE_LOG_RETENTION_DAYS", "7") or 7)
@@ -437,14 +499,58 @@ def prune_scrape_log(days: int | None = None) -> int:
 
 
 def get_all_screen_names():
+    """
+    巡回する相手。**アーカイブ済み（is_target=0）は含めない。**
+
+    v66から、監視をやめても行と投稿は残す。残っている行をそのまま
+    巡回すると、やめたはずの相手を取り続けることになる。
+
+    列が無い古いDBでも動かす（マイグレーション前に worker が起きても、
+    取得そのものは止めない）。
+    """
     conn = get_conn()
-    rows = conn.execute("SELECT screen_name FROM accounts").fetchall()
-    conn.close()
+    try:
+        try:
+            rows = conn.execute(
+                "SELECT screen_name FROM accounts WHERE COALESCE(is_target, 1) = 1"
+            ).fetchall()
+        except sqlite3.OperationalError:
+            rows = conn.execute("SELECT screen_name FROM accounts").fetchall()
+    finally:
+        conn.close()
     return [r["screen_name"] for r in rows]
 
 
+def open_api() -> API:
+    """
+    twscrape を開く。**空き待ちに上限を付ける**（v79）。
+
+    既定のままだと、使える垢が無いとき空くまで無限に待つ。0.22.0 は凍結された
+    垢を24時間ふさぐので、全垢が凍結されると巡回が丸1日固まり、
+    その間の cron も flock で始まらず、エラーも残らない。
+    レート制限（15分ほど）は今までどおり待ち、それを超えたら例外にする。
+    """
+    return API(TWSCRAPE_DB, raise_when_no_account=True,
+               wait_timeout=health.POOL_WAIT_MIN * 60)
+
+
+async def release_accounts(api, usernames):
+    """
+    凍結の印と、それに伴う24時間のロックを外す。
+
+    twscrape の reactivate は印だけを消し、add_account_cookies は印にも
+    ロックにも触らない。ロックが残ると、解除したのに丸1日使われない。
+    """
+    if not usernames:
+        return
+    await api.pool.reactivate(usernames)
+    for name in usernames:
+        for q in health.POOL_QUEUES:
+            await api.pool.unlock(name, q)
+
+
 async def scrape_all():
-    api = API(TWSCRAPE_DB)
+    api = open_api()
 
     accounts = await api.pool.accounts_info()
     if not accounts:
@@ -452,7 +558,53 @@ async def scrape_all():
         print("    先に: docker exec -it x-ray-worker python scraper.py add-accounts")
         return
 
+    # 使える垢が何枚あるかを毎回出す。
+    #
+    # twscrape 0.21.1 から、クッキーが通らなくなった垢は **inactive に
+    # 落とされる**（それまでは15分おきに延々と再試行していた）。
+    # 黙って減るので、ここで数えないと「監視対象が全部エラー」としか
+    # 見えない。原因はクッキー切れで、直し方は入れ直しだけ。
+    usable = [a for a in accounts if a.get("active")]
+    dead = [a for a in accounts if not a.get("active")]
+    print(f"[*] アカウント: 使える {len(usable)} / 休止中 {len(dead)}"
+          f" （計 {len(accounts)}）")
+    if dead:
+        for a in dead[:5]:
+            print(f"    休止: {a.get('username')} — "
+                  f"{a.get('error_msg') or '理由の記録なし'}")
+        if len(dead) > 5:
+            print(f"    ほか{len(dead) - 5}件")
+    # 凍結は active のまま印だけ付く（0.22.0）。画面と同じ数え方で見る
+    pool = health.pool_accounts(TWSCRAPE_DB) or {}
+    if pool.get("blocked"):
+        print(f"[!] Xに凍結された垢が {pool['blocked']}件あります"
+              f"（実際に使えるのは {pool['live']}件）")
+    if usable and pool.get("total") and not pool["live"]:
+        msg = (f"使えるXアカウントが0件（凍結 {pool['blocked']}件・"
+               f"休止 {pool['dead']}件）。Xで凍結を解除してください")
+        print(f"[!] {msg}")
+        print("    解除したら: docker exec -it x-ray-worker python scraper.py reactivate")
+        print("    放っておいても、24時間たつと1回だけ試し直します")
+        try:
+            log_run(RUN_KIND, "run_error", msg)
+        except Exception as e:
+            print(f"[!] 記録に失敗: {type(e).__name__}: {e}")
+        return
+    if not usable:
+        msg = (f"使えるXアカウントが0件（登録{len(accounts)}件は全て休止中）。"
+               "クッキーを入れ直してください")
+        print(f"[!] {msg}")
+        print("    1) data/cookies.txt を新しい auth_token / ct0 で書き換える")
+        print("    2) docker exec -it x-ray-worker python scraper.py add-cookies")
+        print("       （入れ直すと active に戻る）")
+        try:
+            log_run(RUN_KIND, "run_error", msg)
+        except Exception as e:
+            print(f"[!] 記録に失敗: {type(e).__name__}: {e}")
+        return
+
     screen_names = get_all_screen_names()
+    ok_count = 0
     print(f"[*] {len(screen_names)}件の監視対象を取得開始")
     if PERSIST_CATEGORIES:
         print(f"[*] 永続カテゴリ: {', '.join(PERSIST_CATEGORIES)} → {IMAGES_DIR}")
@@ -473,7 +625,20 @@ async def scrape_all():
                 continue
 
             tweets = await gather(api.user_tweets(user.id, limit=TWEETS_PER_USER))
-            new_count = save_tweets(screen_name, tweets)
+            new_count, fresh = save_tweets(screen_name, tweets)
+
+            # 条件に当たったら n8n へ知らせる。
+            # **ここで失敗しても巡回は止めない。** 通知は付け足しの機能で、
+            # n8n が落ちている日にアーカイブまで止まるほうが損。
+            if fresh:
+                try:
+                    n = notify.process(get_conn(), screen_name, fresh,
+                                       version=APP_VERSION)
+                    if n:
+                        print(f"[*] {screen_name}: 通知 {n}件 送信")
+                except Exception as e:
+                    print(f"[!] {screen_name}: 通知に失敗 "
+                          f"{type(e).__name__}: {e}")
 
             conn = get_conn()
             conn.execute(
@@ -484,11 +649,21 @@ async def scrape_all():
             conn.close()
 
             log_result(screen_name, "ok", new_tweets=new_count)
+            ok_count += 1
             print(f"[+] {screen_name}: {len(tweets)}件取得 (新規{new_count}件)")
+
+        except NoAccountError as e:
+            # 待っても空かなかった。残りも同じ待ちを繰り返すだけなので
+            # ここで切り上げる（1件20分 × 監視対象ぶん待つことになる）。
+            detail = f"{type(e).__name__}: {e}"
+            log_result(screen_name, "error", detail)
+            print(f"[!] {screen_name}: {detail}")
+            print("[!] 使える垢が空かないため、この回はここで終わります")
+            break
 
         except Exception as e:
             # twscrape 0.21.0 から、取得失敗やパース失敗は None を返すのではなく
-            # 例外（XClIdParseError / UserParseError / NoAccountError など）で飛んでくる。
+            # 例外（XClIdParseError / UserParseError など）で飛んでくる。
             # 型名が原因の切り分けそのものなので必ず残す。
             # 旧版は Cloudflare に弾かれても "user not found" としか出ず、
             # 障害の原因を誤認する一因になった。
@@ -498,14 +673,18 @@ async def scrape_all():
 
         await asyncio.sleep(2)  # レート制限緩和のためアカウント間で少し待つ
 
+    # 巡回そのものの成否を残す。全滅ならバックオフに乗せる。
+    log_run_result(ok_count, len(screen_names))
     prune_scrape_log()
-    print("[*] 全件取得完了")
+    print(f"[*] 全件取得完了（{ok_count}/{len(screen_names)}件成功）")
 
 
 EXPECTED_EGRESS_IP = os.environ.get("EXPECTED_EGRESS_IP", "").strip()
 
 
-EGRESS_LOG_NAME = "__egress__"     # scrape_log に出口の状態を残すときの擬似アカウント名
+# 出口IPの状態は run_log の kind='egress' に入れる。
+# 以前は scrape_log の擬似アカウント名 "__egress__" だった。
+EGRESS_KIND = "egress"
 
 
 def _fetch_global_ip(use_proxy: bool, timeout: int = 15):
@@ -638,17 +817,97 @@ def log_egress(res: dict):
         return                        # 正常時は書かない（ログが膨らむだけ）
     status = "warn" if res.get("ok") else "error"
     try:
-        log_result(EGRESS_LOG_NAME, status, res.get("reason", "")[:500])
+        log_run(EGRESS_KIND, status, res.get("reason", "")[:500])
     except Exception as e:
         print(f"[!] 出口状態のログ記録に失敗: {e}")
+
+
+# 巡回が全滅したことを記録する擬似アカウント名
+RUN_KIND = "run"
+
+try:
+    BACKOFF_MAX_MIN = int(os.environ.get("SCRAPE_BACKOFF_MAX_MIN", "240") or 240)
+except ValueError:
+    BACKOFF_MAX_MIN = 240
+
+
+def consecutive_failures(conn, kind, statuses):
+    """末尾から数えて status が statuses に含まれる行が何件続いているか。"""
+    n = 0
+    for r in conn.execute(
+            "SELECT status FROM run_log WHERE kind = ? "
+            "ORDER BY id DESC LIMIT 50", (kind,)):
+        if r["status"] in statuses:
+            n += 1
+        else:
+            break
+    return n
+
+
+def backoff_active() -> bool:
+    """
+    直近の巡回が全滅し続けているなら、今回は見送る（True）。
+
+    連続失敗 n 回で 15 * 2^(n-1) 分あけ、SCRAPE_BACKOFF_MAX_MIN で頭打ち。
+    cron は15分おきに起動するので、ここで早く return することで間隔を伸ばす。
+    """
+    if BACKOFF_MAX_MIN <= 0:
+        return False
+    conn = get_conn()
+    try:
+        n = consecutive_failures(conn, RUN_KIND, ("run_error",))
+        if n == 0:
+            return False
+        wait_min = min(15 * (2 ** (n - 1)), BACKOFF_MAX_MIN)
+        row = conn.execute(
+            "SELECT run_at FROM run_log WHERE kind = ? "
+            "ORDER BY id DESC LIMIT 1", (RUN_KIND,)).fetchone()
+        if not row:
+            return False
+        last = datetime.fromisoformat(str(row["run_at"]).replace("Z", "+00:00"))
+        if last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        waited = (datetime.now(timezone.utc) - last).total_seconds() / 60.0
+        if waited < wait_min:
+            print(f"[*] 直近{n}回が全滅しているため待機中"
+                  f"（{wait_min:.0f}分あけます / 経過{waited:.0f}分）")
+            return True
+        return False
+    except Exception as e:
+        # 判定できないなら止めない。取得を止める側に倒すと被害が大きい。
+        print(f"[!] バックオフ判定に失敗（続行します）: {type(e).__name__}: {e}")
+        return False
+    finally:
+        conn.close()
+
+
+def log_run_result(ok_count, total):
+    """
+    巡回そのものの成否を残す。1件も取れなければ全滅とみなす。
+
+    **アカウント単位のログだけでは「全部ダメ」を表現できない。**
+    87件のerror行が並ぶだけで、次回も同じ間隔で叩きに行ってしまう。
+    """
+    conn = get_conn()
+    try:
+        if total and ok_count == 0:
+            log_run(RUN_KIND, "run_error", f"{total}件すべて失敗")
+        else:
+            # 1件でも取れたらバックオフを解除する
+            if consecutive_failures(conn, RUN_KIND, ("run_error",)):
+                log_run(RUN_KIND, "run_ok", f"{ok_count}/{total}件成功")
+    except Exception as e:
+        print(f"[!] 巡回結果のログ記録に失敗: {type(e).__name__}: {e}")
+    finally:
+        conn.close()
 
 
 def clear_egress_log() -> int:
     """出口の警告ログを消す。.env を直したあとバナーを黙らせるため。"""
     conn = get_conn()
     try:
-        cur = conn.execute("DELETE FROM scrape_log WHERE screen_name = ?",
-                           (EGRESS_LOG_NAME,))
+        cur = conn.execute("DELETE FROM run_log WHERE kind = ?",
+                           (EGRESS_KIND,))
         conn.commit()
         return cur.rowcount or 0
     finally:
@@ -693,7 +952,7 @@ async def main():
     if not check_db_writable():
         sys.exit(1)
     init_db()
-    api = API(TWSCRAPE_DB)
+    api = open_api()
 
     if len(sys.argv) > 1 and sys.argv[1] == "add-accounts":
         await add_accounts_from_file(api)
@@ -713,8 +972,37 @@ async def main():
         return
 
     if len(sys.argv) > 1 and sys.argv[1] == "relogin":
+        # login_all が拾うのは「error_msg が無い未ログイン垢」だけ。
+        # 0.21.1 で休止にされた垢には理由が入るので、ここには掛からない。
+        # 休めた垢を戻すのは reactivate（下）の仕事。
         await api.pool.login_all()
         print("[+] 再ログイン完了")
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "reactivate":
+        # 休止中の垢を使える状態に戻す。
+        #
+        # **クッキーを入れ直さずにこれだけやっても直らない。**
+        # 休止の理由はたいていクッキー切れ（0.21.1 から再試行せず休ませる）
+        # で、同じクッキーのまま戻せばまた同じ理由で休むだけ。
+        # `add-cookies` で入れ直せば自動で active に戻るので、
+        # これは「凍結が解けた垢を手で戻す」ための出口。
+        # 凍結の印（0.22.0）は active のまま付くので、そちらも拾う。
+        info = await api.pool.accounts_info()
+        dead = [a["username"] for a in info if not a.get("active") or a.get("restricted")]
+        if not dead:
+            print("[+] 休止中・凍結のアカウントはありません")
+            return
+        await release_accounts(api, dead)
+        print(f"[+] {len(dead)}件を復帰させました: {', '.join(dead[:10])}"
+              + (f" ほか{len(dead) - 10}件" if len(dead) > 10 else ""))
+        print("    クッキー切れや凍結が直っていなければ、またすぐ止まります")
+        return
+
+    # 全滅が続いているときは間隔を空ける。
+    # 2026-08 に X 側の変更で全87アカウントが落ち続けたとき、
+    # 15分おきに叩き続けていた。復旧しないうえに、叩くほど心証が悪い。
+    if backoff_active():
         return
 
     # 出口の確認。proxyを迂回している（＝分離が崩れている）ときだけ止める。

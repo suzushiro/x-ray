@@ -68,18 +68,7 @@
 
 <script>
 // テーマ
-function toggleTheme() {
-    const cur = document.documentElement.getAttribute('data-theme');
-    const next = cur === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', next);
-    localStorage.setItem('xray-theme', next);
-    updateThemeBtn(next);
-}
-function updateThemeBtn(theme) {
-    const btn = document.getElementById('theme-btn');
-    if (btn) btn.textContent = theme === 'dark' ? '☀️ ライト' : '🌙 ダーク';
-}
-updateThemeBtn(document.documentElement.getAttribute('data-theme'));
+// テーマの切り替えは _theme.html（<head>で読む）にある
 
 // ライトボックス
 let lbImgs = [], lbIdx = 0, lbHandle = '', lbDt = '', lbNames = [];
@@ -167,8 +156,8 @@ async function toggleBookmark(btn) {
         const res = await fetch('/api/bookmark/toggle', { method: 'POST', body: fd });
         const data = await res.json();
         if (data.ok) {
-            btn.classList.toggle('marked', data.bookmarked);
-            btn.textContent = data.bookmarked ? '★' : '☆';
+            // 中身はSVGなので触らない。点灯は .marked のCSSで出す
+            btn.classList.toggle('marked', !!data.bookmarked);
         }
     } catch (e) { console.error(e); }
 }
@@ -184,11 +173,126 @@ function adjustStickyTops() {
     const tabs = document.querySelector('.tabs');
     if (!header) return;
     const hH = header.offsetHeight;
-    if (nav) nav.style.top = hH + 'px';
-    if (tabs) tabs.style.top = (hH + (nav ? nav.offsetHeight : 0)) + 'px';
+    // 広い画面ではナビは左の固定サイドバー。ヘッダーの下に積まないので、
+    // top を足すと画面外に押し出される（v63で一度やった）。
+    const stacked = window.matchMedia('(max-width: 860px)').matches;
+    if (nav) nav.style.top = stacked ? hH + 'px' : '';
+    const wrap = document.querySelector('.tabs-wrap');
+    const above = hH + (stacked && nav ? nav.offsetHeight : 0);
+    if (wrap) wrap.style.top = above + 'px';
+    else if (tabs) tabs.style.top = above + 'px';
+
+    // 右カラムが潜らないよう、上に貼り付いているものの合計を配る。
+    // 決め打ちにすると、警告が出てヘッダーが高くなった日に潜る。
+    const fixedH = above + (wrap ? wrap.offsetHeight : (tabs ? tabs.offsetHeight : 0));
+    document.documentElement.style.setProperty('--sticky-top', fixedH + 'px');
 }
 adjustStickyTops();
 window.addEventListener('resize', adjustStickyTops);
+// ===== ギャラリーの段組み（Pinterest式） =====
+//
+// 画像の縦横比を保ったまま詰めるために、1行4pxのグリッドを
+// 画像の高さぶんだけ span させる。`columns` を使わないのは、
+// 追記のたびに既出の画像が別の列へ飛ぶため。
+(function () {
+    const ROW = 4;          // grid-auto-rows と合わせる
+    const GAP = 14;         // .gallery-item の下余白と合わせる
+
+    function sizeOne(item) {
+        const img = item.querySelector('img');
+        // 読み込み前は高さが0。`load` で呼び直す
+        if (!img || !img.complete || !img.naturalHeight) return false;
+        const h = img.getBoundingClientRect().height;
+        if (!h) return false;
+        item.style.setProperty('--span', 'span ' + Math.ceil((h + GAP) / ROW));
+        item.classList.add('sized');
+        return true;
+    }
+
+    function sizeAll(root) {
+        (root || document).querySelectorAll('.gallery-item').forEach((item) => {
+            if (sizeOne(item)) return;
+            const img = item.querySelector('img');
+            if (!img || img.dataset.szBound) return;
+            img.dataset.szBound = '1';
+            // 読めなかった画像も詰める。空の縦長が残り続けるのを防ぐ
+            img.addEventListener('load', () => sizeOne(item), { once: true });
+            img.addEventListener('error', () => {
+                item.style.setProperty('--span', 'span ' + Math.ceil((160 + GAP) / ROW));
+                item.classList.add('sized');
+            }, { once: true });
+        });
+    }
+
+    if (!document.querySelector('.gallery-grid')) return;
+
+    sizeAll();
+    // 列幅が変わると画像の高さも変わるので測り直す
+    let t = null;
+    window.addEventListener('resize', () => {
+        clearTimeout(t);
+        t = setTimeout(() => {
+            document.querySelectorAll('.gallery-item').forEach((i) => sizeOne(i));
+        }, 150);
+    });
+    document.addEventListener('xray:appended', (e) => sizeAll(e.detail.container));
+})();
+
+// ===== カテゴリの帯 =====
+//
+// 横に長いので、**見切れていることが分かるように**する。
+// スクロールバーは隠してあるため、何もしないと右に続きがあることが
+// 画面から読み取れない。両端の影と送りボタンで示し、端に着いたら
+// そのボタンを無効にする。
+(function () {
+    const wrap = document.querySelector('.tabs-wrap');
+    if (!wrap) return;
+    const box = wrap.querySelector('.tabs');
+    const prev = wrap.querySelector('.tabs-prev');
+    const next = wrap.querySelector('.tabs-next');
+
+    function update() {
+        const max = box.scrollWidth - box.clientWidth;
+        const x = box.scrollLeft;
+        wrap.classList.toggle('scrollable', max > 2);
+        wrap.classList.toggle('can-left', x > 2);
+        wrap.classList.toggle('can-right', x < max - 2);
+        if (prev) prev.disabled = x <= 2;
+        if (next) next.disabled = x >= max - 2;
+    }
+
+    window.scrollTabs = function (btn, dir) {
+        // 1回で見えている幅の7割だけ送る。全部送ると今いた場所を見失う
+        box.scrollBy({ left: dir * box.clientWidth * 0.7, behavior: 'smooth' });
+    };
+
+    box.addEventListener('scroll', update, { passive: true });
+    window.addEventListener('resize', update);
+    // 縦ホイールしか無い環境でも横に送れるようにする
+    box.addEventListener('wheel', (e) => {
+        if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+        const max = box.scrollWidth - box.clientWidth;
+        if (max <= 2) return;
+        const x = box.scrollLeft;
+        // 端まで来たら縦スクロールに返す（帯で縦移動が詰まらないように）
+        if ((e.deltaY < 0 && x <= 0) || (e.deltaY > 0 && x >= max)) return;
+        e.preventDefault();
+        box.scrollLeft = x + e.deltaY;
+    }, { passive: false });
+
+    // 選んでいるカテゴリが隠れていたら、見える位置へ寄せる
+    const active = box.querySelector('.tab.active');
+    if (active) {
+        const a = active.getBoundingClientRect(), b = box.getBoundingClientRect();
+        if (a.left < b.left || a.right > b.right) {
+            box.scrollLeft += a.left - b.left - 40;
+        }
+    }
+    update();
+    // 文字の幅が確定してから測り直す
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(update);
+})();
+
 </script>
 
 <script>
@@ -238,6 +342,11 @@ window.addEventListener('resize', adjustStickyTops);
                 if (st) st.textContent = 'すべて読み込みました';
             }
             if (st && !done) st.textContent = '';
+
+            // 追記したことを知らせる。ギャラリーの段組みは
+            // 新しい画像の高さを測り直す必要がある。
+            document.dispatchEvent(new CustomEvent('xray:appended',
+                { detail: { container } }));
         } catch (e) {
             if (st) st.textContent = '読み込みに失敗しました（スクロールで再試行）';
             console.error('infinite scroll:', e);
@@ -524,46 +633,58 @@ async function tmbResetPreset(ev) {
     }
 }
 
-// IGのミュート。取得も表示も止まるので、必ず確認してから。
-async function igMute(btn, username) {
-    if (!confirm(`@${username} をミュートしますか？\n\n`
-                 + 'ミュート中は取得も表示もされません。\n'
-                 + 'この設定はIG-Rayと共有され、「🔇 IGミュート」から解除できます。')) {
-        return;
-    }
-    btn.disabled = true;
+// ミュートの設定／解除。出自は呼び出し側が渡す。
+//
+// **source は必ず送る。** 名前の形から出自を当てる作りに任せると、
+// 接頭辞の無い名前が全部 X 行きになって別の出自が黙って効かなくなる。
+async function muteSet(btn, username, source, muted) {
+    if (btn) btn.disabled = true;
     const fd = new FormData();
     fd.set('username', username);
-    fd.set('muted', '1');
+    fd.set('source', source);
+    fd.set('muted', muted ? '1' : '0');
+    const ng = muted ? 'ミュートできませんでした' : '解除できませんでした';
     try {
-        const res = await fetch('/api/ig/mute', { method: 'POST', body: fd });
+        const res = await fetch('/api/mute', { method: 'POST', body: fd });
         const data = await res.json();
-        if (!data.ok) { alert(data.error || 'ミュートできませんでした'); btn.disabled = false; return; }
-        // 画面からも消す。再読み込みを待たせない。
-        document.querySelectorAll('.tweet').forEach((el) => {
-            const h = el.querySelector('.tweet-handle');
-            if (h && h.textContent.replace('@', '') === username) el.remove();
-        });
+        if (!data.ok) {
+            // ミュート画面では行内に、タイムラインではダイアログで知らせる
+            if (typeof muteNote === 'function') muteNote(source, false, data.error || ng);
+            else alert(data.error || ng);
+            if (btn) btn.disabled = false;
+            return false;
+        }
     } catch (e) {
-        alert('ミュートできませんでした');
-        btn.disabled = false;
+        if (typeof muteNote === 'function') muteNote(source, false, ng);
+        else alert(ng);
+        if (btn) btn.disabled = false;
+        return false;
     }
+    // ミュート画面なら一覧を作り直す。タイムラインからなら
+    // 該当カードを落として再読み込みを待たせない。
+    if (typeof muteNote === 'function') { location.reload(); return true; }
+    let removed = 0;
+    document.querySelectorAll('.tweet').forEach((el) => {
+        const hit = [...el.querySelectorAll(
+            '.tweet-handle, .tweet-name, .quoted-handle, .rt-header a')].some(
+            (h) => h.textContent.trim().replace(/^@/, '').toLowerCase()
+                   === username.toLowerCase());
+        if (hit) { el.remove(); removed++; }
+    });
+    if (!removed) location.reload();
+    return true;
 }
 
-async function igUnmute(btn, username) {
-    btn.disabled = true;
-    const fd = new FormData();
-    fd.set('username', username);
-    fd.set('muted', '0');
-    try {
-        const res = await fetch('/api/ig/mute', { method: 'POST', body: fd });
-        const data = await res.json();
-        if (data.ok) { location.reload(); return; }
-        alert(data.error || '解除できませんでした');
-    } catch (e) {
-        alert('解除できませんでした');
+// カードからのミュート。効果が出自で違うので、文面も分ける。
+async function muteFromCard(btn, username, source) {
+    const note = source === 'ig'
+        ? 'ミュート中は取得も表示もされません。\n'
+        : 'リポスト・引用リポストの表示から外れます（取得は止まりません）。\n';
+    if (!confirm(`@${username} をミュートしますか？\n\n` + note
+                 + '「🔇 ミュート」から解除できます。')) {
+        return;
     }
-    btn.disabled = false;
+    await muteSet(btn, username, source, 1);
 }
 
 // ナビの出自プルダウン。option の value が遷移先URLそのもの。
@@ -663,9 +784,14 @@ function tmbClose() {
     tmbCtx = null;
 }
 
-// このモーダルは × / キャンセル以外では閉じない。
-// 背景クリックやキー操作で不意に消えると入力中の内容が失われるため。
-// 内側のイベントが下のハンドラ（ライトボックスのキー操作等）へ伝播するのも止める。
+// このモーダルを閉じるのは **× / キャンセル / 投稿成功** の3つだけ。
+//
+// 以前は Escape でも閉じていたが、**画像を開いた状態から投稿フォームを
+// 出すことが多い**。ライトボックスを閉じるつもりで押した Escape で、
+// 書きかけのキャプションごと消える。閉じる操作は、閉じるつもりで
+// 押したものだけにする。
+//
+// 背景クリックでも閉じない（内側のイベントは下のハンドラへ伝播させない）。
 (function () {
     const wrap = document.getElementById('tmb');
     if (!wrap) return;
@@ -673,15 +799,72 @@ function tmbClose() {
     ['click', 'mousedown', 'mouseup', 'keydown', 'keyup', 'keypress'].forEach(
         (ev) => wrap.addEventListener(ev, stop));
 
-    // Escape では閉じる。ただし裏のライトボックスには伝えない。
-    // （マウス操作や他のキーでは閉じない）
+    // Escape は**飲み込むだけ**。ここで止めないと、フォームは開いたまま
+    // 裏のライトボックスが閉じて、下の画面がちらつく。
     document.addEventListener('keydown', (e) => {
         if (!wrap.classList.contains('open')) return;
         if (e.key !== 'Escape') return;
         e.stopPropagation();
         e.preventDefault();
-        tmbClose();
     }, true);   // キャプチャ段階で先に受け取る
 })();
 
+
+/* ---- 動画（v77） -----------------------------------------------------
+   サムネイルを押したら、その場で落としてから <video> に差し替える。
+   既に落としてあれば（data-local）通信せずに差し替えるだけ。
+   無限スクロールで後から足された分にも効くよう、click は document で拾う。 */
+function videoSwap(box, src) {
+    const v = document.createElement('video');
+    v.src = src; v.controls = true; v.autoplay = true; v.playsInline = true;
+    v.preload = 'metadata';
+    const thumb = box.querySelector('img');
+    if (thumb) v.poster = thumb.src;
+    box.classList.remove('is-loading');
+    box.innerHTML = '';
+    box.appendChild(v);
+    v.play().catch(() => {});       /* 自動再生が止められても出すだけ出す */
+}
+
+async function videoPlay(box) {
+    if (box.classList.contains('is-loading')) return;
+    const local = box.dataset.local;
+    if (local) { videoSwap(box, local); return; }
+
+    box.classList.add('is-loading');
+    const label = box.querySelector('.video-label');
+    if (label) label.textContent = '取得中…';
+    const fd = new FormData();
+    fd.append('tweet_id', box.dataset.tweetId);
+    fd.append('index', box.dataset.index);
+    let r = null, j = null;
+    try {
+        r = await fetch('/api/video/fetch', { method: 'POST', body: fd });
+        j = await r.json();
+    } catch (e) {
+        j = { ok: false, error: String(e) };
+    }
+    if (j && j.ok) {
+        box.dataset.local = j.url;
+        videoSwap(box, j.url);
+        return;
+    }
+    /* 落とせなかったときは理由を出して、Xへの導線を残す */
+    box.classList.remove('is-loading');
+    if (label) label.textContent = 'Xで再生 ↗';
+    const url = (j && j.fallback) || box.dataset.postUrl || '';
+    const msg = document.createElement('div');
+    msg.className = 'video-error';
+    msg.innerHTML = '動画を取得できませんでした（' +
+        ((j && j.error) || '不明') + '）。' +
+        (url ? '<a href="' + url + '" target="_blank">Xで開く ↗</a>' : '');
+    box.parentNode.insertBefore(msg, box.nextSibling);
+}
+
+document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.video-open');
+    if (!btn) return;
+    e.preventDefault();
+    videoPlay(btn.closest('.video-thumb'));
+});
 </script>

@@ -1,0 +1,167 @@
+"""
+Threads / 保存。X・IG のDBとは別ファイル（th-data/threads.db）。
+
+投稿の中身（posts）と「誰のところに出たか」（feed）を分けて持つ。
+同じ投稿を2人がリポストしても中身は1つで済み、引用元や返信先も同じ表に入る。
+"""
+
+import json
+import os
+import re
+import sqlite3
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
+
+import net
+import session
+
+DB_PATH = os.path.join(session.DATA, "threads.db")
+MEDIA_DIR = os.path.join(session.DATA, "media")
+MAX_BYTES = 200 * 1024 * 1024
+CDN = ("cdninstagram.com", "fbcdn.net")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS posts (
+    code TEXT PRIMARY KEY, pk TEXT, username TEXT NOT NULL, user_pk TEXT,
+    full_name TEXT, avatar_url TEXT, text TEXT, posted_at INTEGER, url TEXT,
+    like_count INTEGER, reply_count INTEGER, repost_count INTEGER,
+    quote_count INTEGER, reply_to TEXT, is_reply INTEGER, quote_code TEXT,
+    media_json TEXT, local_media_json TEXT, raw_json TEXT,
+    first_seen TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS feed (
+    target TEXT NOT NULL, kind TEXT NOT NULL, code TEXT NOT NULL,
+    thread TEXT, pos INTEGER, parent TEXT, at INTEGER, first_seen TEXT NOT NULL,
+    PRIMARY KEY (target, kind, code));
+CREATE INDEX IF NOT EXISTS feed_at ON feed(target, at);
+CREATE TABLE IF NOT EXISTS scrape_log (
+    id INTEGER PRIMARY KEY, run_at TEXT NOT NULL, target TEXT, tab TEXT,
+    status TEXT NOT NULL, message TEXT, found INTEGER, new INTEGER);
+"""
+_COLS = ("code pk username user_pk full_name avatar_url text posted_at url "
+         "like_count reply_count repost_count quote_count reply_to is_reply "
+         "quote_code media_json raw_json first_seen updated_at").split()
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def connect(path=None):
+    conn = sqlite3.connect(path or DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.executescript(SCHEMA)
+    return conn
+
+
+def save(conn, target, items, posts):
+    """保存して、新しく増えた件数を返す（文脈の投稿は数えない）。"""
+    t = now()
+    new = 0
+    with conn:
+        for p in posts.values():
+            row = {**p, "is_reply": int(p["is_reply"]),
+                   "media_json": json.dumps(p["media"], ensure_ascii=False),
+                   "raw_json": json.dumps(p["raw"], ensure_ascii=False),
+                   "first_seen": t, "updated_at": t}
+            conn.execute(
+                f"INSERT INTO posts ({','.join(_COLS)})"
+                f" VALUES ({','.join('?' * len(_COLS))})"
+                " ON CONFLICT(code) DO UPDATE SET "
+                + ",".join(f"{c}=excluded.{c}" for c in _COLS
+                           if c not in ("code", "first_seen")),
+                [row[c] for c in _COLS])
+        for i in items:
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO feed VALUES (?,?,?,?,?,?,?,?)",
+                (target.lower(), i["kind"], i["code"], i["thread"], i["pos"],
+                 i["parent"], i["at"], t))
+            if cur.rowcount and i["kind"] != "context":
+                new += 1
+    return new
+
+
+def log(conn, target, tab, status, message="", found=0, new=0):
+    with conn:
+        conn.execute("INSERT INTO scrape_log (run_at,target,tab,status,message,"
+                     "found,new) VALUES (?,?,?,?,?,?,?)",
+                     (now(), target, tab, status, message[:500], found, new))
+
+
+def _fetch(s, url, dest, want):
+    """
+    CDN から1つ落とす。**ログインのクッキーは付けない**（別セッションを使う）。
+    行き先も CDN に限る。応答に紛れた変な URL を踏まないため。
+    """
+    u = urlsplit(url)
+    host = (u.hostname or "").lower()
+    if u.scheme != "https" or not any(host == d or host.endswith("." + d)
+                                      for d in CDN):
+        raise ValueError("CDN 以外の URL")
+    tmp = dest + ".part"
+    size = 0
+    try:
+        r = s.get(url, stream=True, allow_redirects=False)
+        try:
+            if r.status_code != 200:
+                raise ValueError(f"HTTP {r.status_code}")
+            if not r.headers.get("content-type", "").startswith(want):
+                raise ValueError("中身の種類が違う")
+            with open(tmp, "wb") as f:
+                for chunk in r.iter_content():
+                    size += len(chunk)
+                    if size > MAX_BYTES:
+                        raise ValueError("大きすぎる")
+                    f.write(chunk)
+        finally:
+            r.close()
+        if not size:
+            raise ValueError("空")
+        os.replace(tmp, dest)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _ext(url, default):
+    m = re.search(r"\.(jpe?g|png|webp|heic|mp4)$", urlsplit(url).path.lower())
+    return m.group(1) if m else default
+
+
+def save_media(conn, codes):
+    """画像と動画を落とす。URL は数日で切れるので、取った回に落とす。"""
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    ok = ng = 0
+    with net.new_session() as s:
+        for code in codes:
+            row = conn.execute("SELECT media_json, local_media_json FROM posts"
+                               " WHERE code=?", (code,)).fetchone()
+            media = json.loads(row["media_json"] or "[]")
+            old = json.loads(row["local_media_json"] or "[]")
+            local = []
+            for i, m in enumerate(media):
+                have = old[i] if i < len(old) and old[i] else {}
+                for key, url, want, default in (
+                        ("file", m["url"],
+                         "video/" if m["type"] == "video" else "image/",
+                         "mp4" if m["type"] == "video" else "jpg"),
+                        ("thumb", m.get("thumb"), "image/", "jpg")):
+                    if not url or (have.get(key) and os.path.exists(
+                            os.path.join(MEDIA_DIR, have[key]))):
+                        continue
+                    name = (f"{code}_{i + 1}{'_thumb' if key == 'thumb' else ''}"
+                            f".{_ext(url, default)}")
+                    try:
+                        _fetch(s, url, os.path.join(MEDIA_DIR, name), want)
+                        have[key] = name
+                        ok += 1
+                    except Exception as e:
+                        ng += 1
+                        why = str(e) if isinstance(e, ValueError) else type(e).__name__
+                        print(f"    [!] {name}: 保存できず（{why}）")
+                local.append(have)
+            if media:
+                with conn:
+                    conn.execute("UPDATE posts SET local_media_json=? WHERE code=?",
+                                 (json.dumps(local), code))
+    return ok, ng

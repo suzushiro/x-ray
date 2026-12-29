@@ -149,14 +149,9 @@ for tid, when in (("x1", "2026-11-19T11:00:00+09:00"),      # = 02:00 UTC
                  (tid, "x_artist", f"tweet {tid}", when,
                   f"https://x.com/x_artist/status/{tid}",
                   json.dumps([f"https://p/{tid}.jpg"]), json.dumps([None])))
-    # 全文検索の索引はスクレイパーだけが書く（トリガではない）。
-    # 直接INSERTしただけだと検索に出ないので、本番と同じ状態にしておく。
-    try:
-        conn.execute("INSERT INTO tweets_fts (tweet_id, content, screen_name,"
-                     " display_name) VALUES (?,?,?,?)",
-                     (tid, f"tweet {tid}", "x_artist", "X Artist"))
-    except Exception:
-        pass
+    # 全文検索の索引（tweets_fts）は v58 で撤去した。
+    # 検索は本文のLIKEで引くので、tweets に入れておけば出る。
+    # （索引方式のときは、直接INSERTしただけでは検索に出なかった。）
 conn.commit()
 conn.close()
 
@@ -253,12 +248,15 @@ check("IG だけに絞れる",
 # 文字列 "src-select" は _style.html のCSSにも出るので、
 # クラス名だけを探すとCSSに当たって必ず通ってしまう。要素ごと数える。
 _SEL = '<select class="src-select"'
-check("ナビに切り替えのプルダウンが出る", _hig.count(_SEL) == 1,
+check("切り替えのプルダウンが1つ出る", _hig.count(_SEL) == 1,
       str(_hig.count(_SEL)))
+# 改行や字下げを当てにしない。v64でこの塊をヘッダーへ移したとき、
+# 字下げが変わっただけで落ちた。option の中身を見る。
+import re as _re2
+_opt = _re2.search(r"<option[^>]*source=ig\"[^>]*>", _hig)
 check("選択中が selected になる",
-      'source=ig"\n                    selected' in _hig
-      or 'source=ig" selected' in _hig.replace("\n", " ").replace("  ", " "),
-      "selected位置")
+      bool(_opt) and "selected" in _opt.group(0),
+      _opt.group(0) if _opt else "optionが見つからない")
 check("遷移先URLがoptionに入っている", 'value="/?category=all&source=x"' in _hig)
 # 出自の概念が無い画面には出さない
 for _p in ("/bookmarks", "/search", "/storage", "/status"):
@@ -273,7 +271,7 @@ check("IGだけのとき件数もIGだけ", _b2.get("illustrator") == "3", str(_
 
 _gal_ig = c.get("/gallery?source=ig").get_data(as_text=True)
 check("ギャラリーでも絞れる",
-      "/ig-cache/" in _gal_ig and "/cache/x" not in _gal_ig)
+      "/media/ig/" in _gal_ig and "/cache/x" not in _gal_ig)
 check("ページ送りに出自が残る",
       "source=ig" in _gal_ig or "ページ送り不要", str("source=ig" in _gal_ig))
 
@@ -291,19 +289,32 @@ r18 = c.get("/?category=R18").get_data(as_text=True)
 check("R18タブでは出る", "caption of IGR18" in r18)
 
 print("\n== [4] メディア ==")
-check("ローカル画像は /ig-cache/ で配られる", "/ig-cache/ab/IGAAA_0.jpg" in html,
-      )
-r = c.get("/ig-cache/ab/IGAAA_0.jpg")
+check("ローカル画像は /media/ig/ で配られる", "/media/ig/ab/IGAAA_0.jpg" in html)
+check("旧 /ig-cache/ のURLは生成しない", "/ig-cache/" not in html)
+r = c.get("/media/ig/ab/IGAAA_0.jpg")
 check("実際に配信できる", r.status_code == 200 and r.data.startswith(b"\xff\xd8"),
       f"status={r.status_code}")
 check("キャッシュ外は配信しない",
+      c.get("/media/ig/../../x/data.db").status_code in (400, 404),
+      str(c.get("/media/ig/../../x/data.db").status_code))
+check("知らない出自は配信しない",
+      c.get("/media/nosuch/a.jpg").status_code == 404,
+      str(c.get("/media/nosuch/a.jpg").status_code))
+
+# 旧URLは残す。すでに配ったページが参照しているため。
+# ただし 301 にすると遡上がリダイレクトで素通りするので、そのまま配信する。
+r = c.get("/ig-cache/ab/IGAAA_0.jpg")
+check("旧URLでもまだ配信できる",
+      r.status_code == 200 and r.data.startswith(b"\xff\xd8"),
+      f"status={r.status_code}")
+check("旧URLでも遡上は弾く",
       c.get("/ig-cache/../../x/data.db").status_code in (400, 404),
       str(c.get("/ig-cache/../../x/data.db").status_code))
 
 gal = c.get("/gallery").get_data(as_text=True)
-check("ギャラリーにIGの画像が出る", "/ig-cache/ab/IGAAA_0.jpg" in gal)
+check("ギャラリーにIGの画像が出る", "/media/ig/ab/IGAAA_0.jpg" in gal)
 check("ギャラリーはカルーセルを1枚ずつ並べる",
-      gal.count("/ig-cache/ab/IGAAA_") == 2, str(gal.count("/ig-cache/ab/IGAAA_")))
+      gal.count("/media/ig/ab/IGAAA_") == 2, str(gal.count("/media/ig/ab/IGAAA_")))
 check("画像の無い投稿はギャラリーに出ない", "IGNOML" not in gal)
 
 print("\n== [5] IGは読むだけ ==")
@@ -326,7 +337,7 @@ check("IGのユーザーページが開く", _u.status_code == 200, str(_u.statu
 _uh = _u.get_data(as_text=True)
 check("その人の投稿だけが出る",
       "caption of IGAAA" in _uh and "caption of IGCOAU" not in _uh)
-check("ローカル画像が使われる", "/ig-cache/" in _uh)
+check("ローカル画像が使われる", "/media/ig/" in _uh)
 check("存在しない投稿主は404",
       c.get("/user/ig:nobody").status_code == 404)
 check("カードからユーザーページへ行ける",
@@ -496,7 +507,10 @@ check("TLで★が点く", "marked" in c.get("/?source=ig").get_data(as_text=Tru
 _r2 = c.post("/api/bookmark/toggle", data={"tweet_id": "ig:IGAAA"}).get_json()
 check("解除できる", _r2.get("ok") and not _r2.get("bookmarked"), str(_r2))
 
-# ミュート: **ig-ray のDBに書く**ので向こうの画面とも揃う
+# ミュート: **ig-ray のDBに書く**ので向こうの画面とも揃う。
+# 旧URL（/api/ig/mute）は source を送らないので、出自が ig に固定される
+# ことも同時に確かめている（X もミュートに対応したため、名前から
+# 当てる作りだと接頭辞の無い名前が X 行きになる）
 _m = c.post("/api/ig/mute", data={"username": "ig_artist", "muted": "1"}).get_json()
 check("ミュートできる", _m.get("ok") and _m.get("muted"), str(_m))
 _chk2 = sqlite3.connect(IG_DB)
@@ -506,7 +520,28 @@ _chk2.close()
 check("ig-ray側のDBに反映される", _mv == 1, str(_mv))
 check("TLから消える",
       "caption of IGAAA" not in c.get("/?source=ig").get_data(as_text=True))
-check("ミュート一覧に出る", "ig_artist" in c.get("/ig-mutes").get_data(as_text=True))
+check("ミュート一覧に出る", "ig_artist" in c.get("/mutes").get_data(as_text=True))
+# 旧URLはブックマークが切れないよう恒久リダイレクトで残す
+_r301 = c.get("/ig-mutes")
+check("旧 /ig-mutes は301で /mutes へ",
+      _r301.status_code == 301 and _r301.headers["Location"].endswith("/mutes"),
+      f"{_r301.status_code} {_r301.headers.get('Location')}")
+check("旧URLを辿れば一覧に着く",
+      "ig_artist" in c.get("/ig-mutes", follow_redirects=True
+                           ).get_data(as_text=True))
+# 新しいAPIでも同じことができる
+_rn = c.post("/api/mute", data={"username": "ig:ig_artist", "muted": "1"})
+_mn = _rn.get_json() or {}
+check("/api/mute でも切り替えられる", _mn.get("ok") and _mn.get("muted"),
+      f"status={_rn.status_code} {_rn.get_data(as_text=True)[:200]}")
+check("出自を返す", _mn.get("source") == "ig", str(_mn))
+# X にもミュートはある（v61〜）が、**監視対象は伏せられない**。
+# 狙いはリポスト相手を伏せることなので、見るために登録した人を
+# 一覧から消せてしまうと、取得は続くのに出てこない状態になる。
+_mx = c.post("/api/mute", data={"username": "x_artist", "source": "x",
+                                "muted": "1"})
+check("Xの監視対象はミュートできない",
+      not (_mx.get_json() or {}).get("ok"), _mx.get_data(as_text=True)[:120])
 _m2 = c.post("/api/ig/mute", data={"username": "ig_artist", "muted": "0"}).get_json()
 check("解除できる（ミュート）", _m2.get("ok") and not _m2.get("muted"), str(_m2))
 check("TLに戻る",
@@ -553,7 +588,7 @@ check("正常なら何も出さない",
 
 # 出口の異常
 _h = _ig_log([("ig_artist", "ok", "", 0.2),
-              ("__egress__", "error", "proxyを迂回しています", 0.1)])
+              ("__egress__", "egress_error", "proxyを迂回しています", 0.1)])
 check("出口の異常が出る", "IG: 出口の異常" in _h)
 check("理由がそのまま読める", "proxyを迂回しています" in _h)
 
@@ -563,12 +598,32 @@ _h = _ig_log([("ig_artist", "ok", "", 0.2),
 check("ログイン失敗が出る", "IG: ログインに失敗しています" in _h)
 check("理由が読める（ログイン）", "401 Unauthorized" in _h)
 
+# **復帰の記録を失敗として出さないこと。**
+# ig-ray は失敗から復帰すると login_ok（メッセージ「取得できました」）を
+# 書く。「OK一覧に無い＝失敗」で判定していたせいで、
+# 「ログインに失敗しています 取得できました」という矛盾した表示を出した。
+_h = _ig_log([("ig_artist", "ok", "", 0.2),
+              ("__login__", "login_error", "401", 5),
+              ("__login__", "login_ok", "取得できました", 0.1)])
+check("復帰したら警告を出さない", "IG: ログインに失敗しています" not in _h, )
+check("復帰のメッセージを出さない", "取得できました" not in _h)
+
+# 出口は warn と error で重さを分ける
+_h = _ig_log([("ig_artist", "ok", "", 0.2),
+              ("__egress__", "egress_warn", "回線側のIPが変わりました", 0.1)])
+check("出口の警告は警告として出す",
+      "IG: 出口の異常" in _h and "health-warn" in _h)
+_h = _ig_log([("ig_artist", "ok", "", 0.2),
+              ("__egress__", "egress_error", "proxyを迂回", 0.1)])
+check("出口の中止は強く出す",
+      "IG: 出口の異常" in _h and "health-error" in _h)
+
 # 無音（巡回間隔6時間 x 3 = 18時間を超える）
 _h = _ig_log([("ig_artist", "ok", "", 48)])
 check("止まっていたら出る", "IG: 48時間 取得できていません" in _h, )
 
 # 擬似アカウントの成功を「取れた」と数えない
-_h = _ig_log([("ig_artist", "ok", "", 48), ("__egress__", "ok", "", 0.1)])
+_h = _ig_log([("ig_artist", "ok", "", 48), ("__egress__", "login_ok", "", 0.1)])
 check("擬似アカウントの行では無音判定を解除しない",
       "取得できていません" in _h, )
 
@@ -585,15 +640,221 @@ _root = HERE.parent
 _di = (_root / ".dockerignore")
 check(".dockerignore がある", _di.exists())
 _ditxt = _di.read_text() if _di.exists() else ""
-for _p in ("data/", "ig-data/", "dev/", "ig/dev/"):
+for _p in ("data/", "ig-data/", "th-data/", "dev/", "ig-app/dev/", "th-app/dev/"):
     check(f"{_p} をビルドに送らない", _p in _ditxt)
 # 逆に、イメージに焼くものを除外していないこと（除外すると build が落ちる）
-for _p in ("app/", "ig/app/"):
+for _p in ("app/", "ig-app/app/"):
     check(f"{_p} は除外していない",
           not any(l.strip() == _p for l in _ditxt.splitlines()))
 
 _gi = (_root / ".gitignore").read_text()
 check("ig-data/ を git に上げない", "ig-data/" in _gi)
+check("th-data/ を git に上げない", "\nth-data/\n" in _gi)
+
+print("\n== [5e2] さかのぼり取得の進み具合を画面に出す ==")
+# ig-ray では `backfill list` を叩かないと見えず、止まっていても
+# 気づけなかった。/status に出す。
+_ig = sqlite3.connect(IG_DB)
+_ig.executescript("""
+CREATE TABLE IF NOT EXISTS backfill_jobs (
+    username TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'queued',
+    resume_json TEXT, login_user TEXT,
+    posts_seen INTEGER NOT NULL DEFAULT 0, posts_saved INTEGER NOT NULL DEFAULT 0,
+    media_saved INTEGER NOT NULL DEFAULT 0, pages INTEGER NOT NULL DEFAULT 0,
+    known_streak INTEGER NOT NULL DEFAULT 0, completed_runs INTEGER NOT NULL DEFAULT 0,
+    oldest_date TEXT, message TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    started_at TEXT, updated_at TEXT, completed_at TEXT);
+DELETE FROM backfill_jobs;
+INSERT INTO backfill_jobs
+ (username, status, posts_seen, posts_saved, media_saved, pages,
+  oldest_date, message, updated_at)
+VALUES ('ig_artist','running',120,80,200,6,'2024-05-01T00:00:00+00:00',
+        'ページ6まで','2026-11-25T10:00:00+00:00'),
+       ('ig_other','paused',10,3,9,1,NULL,'手で止めた','2026-11-20T10:00:00+00:00');
+""")
+_ig.commit(); _ig.close()
+
+
+def _status_html(env=None):
+    return subprocess.run([sys.executable, "-c", f'''
+import sys
+sys.path.insert(0, {str(APP)!r})
+import web
+print(web.app.test_client().get("/status").get_data(as_text=True))
+'''], capture_output=True, env=env or dict(os.environ), text=True,
+        timeout=120).stdout
+
+
+_sh = _status_html()
+check("さかのぼりの節が出る", "IG 過去投稿のさかのぼり" in _sh)
+check("走っているジョブが出る", "ig_artist" in _sh and "running" in _sh)
+check("止めたジョブも出る", "ig_other" in _sh and "paused" in _sh)
+check("件数が出る", ">120<" in _sh, [l.strip() for l in _sh.splitlines()
+                                 if ">120<" in l][:1])
+check("最古の日付は日付だけ", "2024-05-01<" in _sh)
+check("メッセージが読める", "ページ6まで" in _sh)
+check("操作方法を書いてある", "ig-backfill" in _sh)
+
+# 巡回そのものの記録は run_log（kind='run'）に入り、アカウント単位の
+# ログとは別表で出す。v58 までは scrape_log の screen_name に
+# `__run__` と入れていたので、アカウント欄にアカウントでないものが出ていた。
+_xc = sqlite3.connect(os.environ["DB_PATH"])
+_xc.execute("INSERT INTO run_log (run_at, kind, status, message)"
+            " VALUES (datetime('now'),'run','run_error','全滅')")
+_xc.execute("INSERT INTO run_log (run_at, kind, status, message)"
+            " VALUES (datetime('now'),'egress','warn','出口が変わった')")
+_xc.commit(); _xc.close()
+_sh = _status_html()
+check("巡回の記録が読める名前で出る", "巡回まるごと" in _sh)
+check("出口の記録も出る", "出口IP" in _sh and "出口が変わった" in _sh)
+check("擬似アカウント名は出さない",
+      "@__run__" not in _sh and "@__egress__" not in _sh)
+check("アカウント別の表とは分かれている",
+      "巡回・出口の記録" in _sh and "アカウント別 実行ログ" in _sh)
+
+# IGが繋がっていなければ節ごと出さない（空の表を出すと壊れたように見える）
+_off = dict(os.environ)
+_off["IG_DB_PATH"] = os.path.join(BASE, "empty", "x.db")
+_off["IG_CACHE_DIR"] = os.path.join(BASE, "empty", "cache")
+check("IGが無いときは節を出さない",
+      "IG 過去投稿のさかのぼり" not in _status_html(_off))
+
+# 列が欠けていても一覧ごと空にしない。ig-ray 側の版差で
+# 列を名指しして空になる事故を一度やっている。
+_slim = os.path.join(BASE, "slim")
+os.makedirs(os.path.join(_slim, "cache"), exist_ok=True)
+_sdb = os.path.join(_slim, "ig_ray.db")
+_sc = sqlite3.connect(_sdb)
+_sc.executescript("""
+CREATE TABLE accounts (username TEXT PRIMARY KEY, is_target INTEGER DEFAULT 1);
+CREATE TABLE posts (shortcode TEXT PRIMARY KEY, owner_username TEXT,
+                    caption TEXT, date_utc TEXT, media_json TEXT);
+CREATE TABLE backfill_jobs (username TEXT PRIMARY KEY, status TEXT,
+                            posts_seen INTEGER);
+INSERT INTO backfill_jobs VALUES ('slim_user','running',7);
+""")
+_sc.commit(); _sc.close()
+_senv = dict(os.environ)
+_senv["IG_DB_PATH"] = _sdb
+_senv["IG_CACHE_DIR"] = os.path.join(_slim, "cache")
+_sh = _status_html(_senv)
+check("列が足りなくても一覧は出る", "slim_user" in _sh, _sh[:120])
+check("足りない列は空欄で埋める", "slim_user" in _sh and "—" in _sh)
+
+# 接続の row_factory に依存しないこと。
+# dict(row) を使っていたため、row_factory を立てていない接続では
+# TypeError を握って**静かに空**を返していた（手順書のワンライナーで踏んだ）。
+_rf = subprocess.run([sys.executable, "-c", f'''
+import sys, sqlite3
+sys.path.insert(0, {str(APP)!r})
+import ig_bridge
+c = sqlite3.connect({os.environ["DB_PATH"]!r})     # row_factory を立てない
+print("ATTACH", ig_bridge.attach(c))
+rows = ig_bridge.backfill_jobs(c)
+print("N", len(rows))
+print("KEYS", sorted(rows[0].keys()) if rows else [])
+'''], capture_output=True, env=dict(os.environ), text=True, timeout=120).stdout
+check("row_factory 無しでも一覧が返る", "N 2" in _rf, _rf.strip()[:200])
+check("列名でも引ける", "'username'" in _rf, _rf.strip()[:200])
+
+print("\n== [5f] ig-ray のTumblrプリセットを一度だけ引き継ぐ ==")
+# ig-ray はもうメンテしないので、毎回読んで穴埋めするのをやめ、
+# 起動時に一度だけ取り込む。毎回読む作りだと
+#   - X-Ray で消したプリセットが次回復活する
+#   - ig-ray のDBを外した日に覚えていた内容が消える
+# の両方を抱えるので、そのどちらも起きないことを確かめる。
+_ig = sqlite3.connect(IG_DB)
+_ig.executescript("""
+CREATE TABLE IF NOT EXISTS tumblr_presets (
+    owner_username TEXT PRIMARY KEY, caption TEXT, tags TEXT, updated_at TEXT);
+DELETE FROM tumblr_presets;
+INSERT INTO tumblr_presets (owner_username, caption, tags)
+VALUES ('ig_artist','IGで書いた本文','ig, art'),
+       ('ig_other','もうひとつ','b');
+""")
+_ig.commit(); _ig.close()
+
+
+def _run_import():
+    """別プロセスで import_ig_presets() を呼び、取り込み件数を返す。"""
+    out = subprocess.run([sys.executable, "-c", f'''
+import sys
+sys.path.insert(0, {str(APP)!r})
+import web
+print("IMPORTED", web.import_ig_presets())
+'''], capture_output=True, env=dict(os.environ), text=True, timeout=120).stdout
+    for line in out.splitlines():
+        if line.startswith("IMPORTED "):
+            return int(line.split()[1])
+    return -1
+
+
+def _xpresets():
+    c = sqlite3.connect(os.environ["DB_PATH"])
+    rows = dict(c.execute("SELECT screen_name, caption FROM tumblr_presets"))
+    c.close()
+    return rows
+
+
+_xc = sqlite3.connect(os.environ["DB_PATH"])
+_xc.execute("DELETE FROM tumblr_presets")
+_xc.execute("CREATE TABLE IF NOT EXISTS app_meta"
+            " (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)")
+_xc.execute("DELETE FROM app_meta")
+_xc.commit(); _xc.close()
+
+check("取り込み前は空", _xpresets() == {}, _xpresets())
+_n = _run_import()
+check("2件取り込む", _n == 2, _n)
+_got = _xpresets()
+check("ig: 付きのキーで入る", "ig:ig_artist" in _got, sorted(_got))
+check("本文がそのまま入る", _got.get("ig:ig_artist") == "IGで書いた本文",
+      _got.get("ig:ig_artist"))
+
+# 二度目は何もしない（印が付いている）
+check("二度目は取り込まない", _run_import() == 0)
+
+# ここが本題。X-Ray で消したものが ig-ray 側に残っていても復活しない。
+_xc = sqlite3.connect(os.environ["DB_PATH"])
+_xc.execute("DELETE FROM tumblr_presets WHERE screen_name='ig:ig_artist'")
+_xc.commit(); _xc.close()
+_run_import()
+check("消したプリセットは復活しない", "ig:ig_artist" not in _xpresets(),
+      sorted(_xpresets()))
+check("消していないほうは残る", "ig:ig_other" in _xpresets(), sorted(_xpresets()))
+
+# APIも ig-ray を読まない。読んでいたら消したぶんが応答に混ざる。
+_api = subprocess.run([sys.executable, "-c", f'''
+import sys, json
+sys.path.insert(0, {str(APP)!r})
+import web
+r = web.app.test_client().get("/api/tumblr/presets")
+print("APIKEYS", json.dumps(sorted(r.get_json()["presets"].keys())))
+'''], capture_output=True, env=dict(os.environ), text=True, timeout=120).stdout
+check("APIは消したぶんを返さない", '"ig:ig_artist"' not in _api, _api.strip())
+check("APIは残っているぶんを返す", '"ig:ig_other"' in _api, _api.strip())
+
+# 取り込んだ内容は ig-ray 側を外しても消えない（X-Ray のDBに入っているので）
+# IG_CACHE_DIR も一緒に動かす。DBの場所だけ外すと、解決側が
+# キャッシュ先から実体を見つけてしまい「外した」状況にならない。
+_noig = dict(os.environ)
+_noig["IG_DB_PATH"] = os.path.join(BASE, "empty", "x.db")
+_noig["IG_CACHE_DIR"] = os.path.join(BASE, "empty", "cache")
+_api2 = subprocess.run([sys.executable, "-c", f'''
+import sys, json
+sys.path.insert(0, {str(APP)!r})
+import web
+r = web.app.test_client().get("/api/tumblr/presets")
+print("APIKEYS", json.dumps(sorted(r.get_json()["presets"].keys())))
+'''], capture_output=True, env=_noig, text=True, timeout=120).stdout
+check("ig-rayを外しても覚えた内容は残る", '"ig:ig_other"' in _api2, _api2.strip())
+
+# ig-ray 側のDBは読むだけ。印を書き込んでいないこと。
+_ig = sqlite3.connect(IG_DB)
+_meta = _ig.execute("SELECT name FROM sqlite_master WHERE name='app_meta'").fetchall()
+_ig.close()
+check("印は ig-ray 側に書かない", _meta == [], _meta)
 
 print("\n== [6] ig-ray側が変わっても壊れない ==")
 # 別リポジトリとして進化し続けるので、列が増えた/減ったで落ちないこと。
@@ -713,6 +974,104 @@ h = web.app.test_client().get("/").get_data(as_text=True)
 print("WALPOST", "caption of IGWAL" in h)
 '''], capture_output=True, env=dict(os.environ), text=True, timeout=120).stdout
 check("-shmが無くてもWALの中身まで読める", "WALPOST True" in out3, out3.strip())
+
+# ---------------------------------------------------------------------------
+print("\n== [9] 空のDBに本物を覆い隠させない（v74） ==")
+#
+# DBの候補は ig_ray.db → insta_ray.db の順に見る（ig-ray が改名したが、
+# 既存DBは旧名のまま使い続けるため両方を探す）。ところが**名前だけ**で
+# 選んでいたので、**0バイトの ig_ray.db が1つ置かれるだけで本物の
+# insta_ray.db が覆い隠され、IGの投稿が全部消えて見えた**。
+# しかも画面には「DBが無い」とも出ず、ただ0件になる。実際にやった:
+# 読み取りのつもりで叩いた sqlite3.connect() が空ファイルを作った。
+
+import importlib                                             # noqa: E402
+
+probe = os.path.join(BASE, "probe")
+os.makedirs(probe, exist_ok=True)
+real = os.path.join(probe, "insta_ray.db")
+real_src = IG_DB
+shutil.copy(IG_DB, real)
+empty = os.path.join(probe, "ig_ray.db")
+
+_env = dict(os.environ)
+
+
+def resolve(configured=""):
+    """その設定で ig_bridge がどのDBを選ぶか。"""
+    os.environ["IG_DB_PATH"] = configured
+    os.environ["IG_CACHE_DIR"] = os.path.join(probe, "cache")
+    import ig_bridge as b
+    importlib.reload(b)
+    return b.IG_DB_PATH, b.IG_DB_REASON
+
+
+got, _ = resolve()
+check("ふつうは見つかる", got == real, got)
+
+open(empty, "w").close()                       # 0バイトの新名ファイル
+got, _ = resolve()
+check("空のファイルは飛ばして本物を選ぶ", got == real, got)
+
+# 中身はあるが別物（IGのDBではない）ファイルも飛ばす
+os.remove(empty)
+c = sqlite3.connect(empty)
+c.execute("CREATE TABLE memo (id INTEGER)")
+c.commit()
+c.close()
+got, _ = resolve()
+check("posts が無いDBも飛ばす", got == real, got)
+
+# 指定した先が空のときも、黙って0件にせず本物に回る
+got, reason = resolve(empty)
+check("IG_DB_PATH の指定先が空でも本物に回る", got == real, got)
+
+# 本物が無く空だけのときは、**理由を言う**（黙って0件にしない）
+os.remove(real)
+got, reason = resolve()
+check("本物が無ければ空は使わない", got == "", got)
+check("飛ばしたことを画面に出す",
+      "飛ばしました" in reason and "ig_ray.db" in reason,
+      reason)
+
+# 読むだけでファイルを作らない（事故の原因そのもの）。
+# 無い名前を**候補の並びに入れて**確かめる（指定だけだと isfile で弾かれ、
+# 判定そのものを通らないので検査にならない）。
+gone = os.path.join(probe, "nowhere.db")
+resolve(gone)
+check("解決の過程でDBを作らない", not os.path.exists(gone))
+probe2 = os.path.join(BASE, "probe2")
+os.makedirs(probe2, exist_ok=True)
+shutil.copy(real_src, os.path.join(probe2, "insta_ray.db"))
+os.environ["IG_CACHE_DIR"] = os.path.join(probe2, "cache")
+os.environ["IG_DB_PATH"] = ""
+import ig_bridge as _b
+importlib.reload(_b)
+check("探索で ig_ray.db を作らない",
+      not os.path.exists(os.path.join(probe2, "ig_ray.db")))
+check("判定そのものがファイルを作らない",
+      _b._looks_like_ig_db(os.path.join(probe2, "nothing.db")) is False
+      and not os.path.exists(os.path.join(probe2, "nothing.db")))
+
+# **WAL が残っていて -shm が無いDBを「IGのDBではない」と誤判定しない。**
+# mode=ro で開くと -shm を作れず落ちる。本物を飛ばすほうが被害が大きい。
+wal = os.path.join(probe2, "insta_ray.db")
+cw = sqlite3.connect(wal)
+cw.execute("PRAGMA journal_mode=WAL")
+cw.execute("INSERT INTO posts (shortcode, owner_username, caption, date_utc,"
+           " fetched_at) VALUES ('IGWALX','ig_artist','x',"
+           "'2026-11-19T05:00:00+00:00','2026-11-19T05:00:00+00:00')")
+cw.commit()
+os.close(os.open(wal, os.O_RDONLY))          # -shm を消すために接続は閉じない
+check("（下準備）-wal が残っている", os.path.exists(wal + "-wal"))
+for ext in ("-shm",):
+    if os.path.exists(wal + ext):
+        os.remove(wal + ext)
+check("WAL が残っていても IGのDB と判定する", _b._looks_like_ig_db(wal) is True)
+cw.close()
+
+os.environ.clear()
+os.environ.update(_env)
 
 shutil.rmtree(BASE, ignore_errors=True)
 print("\n" + ("=== 全て通過 ===" if not fails

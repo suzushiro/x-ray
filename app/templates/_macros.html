@@ -94,27 +94,44 @@
     <div class="media-deleted">画像{{ t.deleted_count }}枚を削除しました</div>
     {% endif %}
 
+    {# 動画（v77）。押されるまで落とさない。
+       mp4のURLを持っている投稿は、その場で取りに行って <video> に差し替える。
+       持っていない（v77より前に取り込んだ）投稿は、今までどおりXへ飛ばす。 #}
     {% if t.videos %}
     {% for v in t.videos %}
-    <a href="{{ v.url }}" target="_blank" class="video-thumb">
-        <img src="{{ v.thumb }}" loading="lazy" alt="動画サムネイル">
-        <div class="play-overlay"><div class="play-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div></div>
-        <span class="video-label">Xで再生 ↗</span>
-    </a>
+    {% set playable = v.variants and t.source != 'ig' %}
+    <div class="video-thumb"
+         data-tweet-id="{{ t.tweet_id }}" data-index="{{ loop.index0 }}"
+         data-post-url="{{ v.url }}"
+         {% if v.local %}data-local="{{ v.local }}"{% endif %}>
+        {% if playable %}
+        <button type="button" class="video-open" aria-label="動画を再生">
+            <img src="{{ v.thumb }}" loading="lazy" alt="動画サムネイル">
+            <div class="play-overlay"><div class="play-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div></div>
+            <span class="video-label">{% if v.local %}再生{% else %}再生（取得）{% endif %}</span>
+        </button>
+        {% else %}
+        <a href="{{ v.url }}" target="_blank">
+            <img src="{{ v.thumb }}" loading="lazy" alt="動画サムネイル">
+            <div class="play-overlay"><div class="play-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div></div>
+            <span class="video-label">Xで再生 ↗</span>
+        </a>
+        {% endif %}
+    </div>
     {% endfor %}
     {% endif %}
 
     <div class="tweet-footer">
-        <span class="stat">♥ {{ t.like_count }}</span>
-        <span class="stat">🔁 {{ t.retweet_count }}</span>
-        <span class="stat">💬 {{ t.reply_count }}</span>
+        <span class="stat" title="いいね"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M12 20s-7-4.5-7-9.5A3.5 3.5 0 0 1 12 8a3.5 3.5 0 0 1 7 2.5c0 5-7 9.5-7 9.5z"/></svg>{{ t.like_count }}</span>
+        <span class="stat" title="リポスト"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M4 9V7a2 2 0 0 1 2-2h11"/><path d="m14 2 3 3-3 3"/><path d="M20 15v2a2 2 0 0 1-2 2H7"/><path d="m10 22-3-3 3-3"/></svg>{{ t.retweet_count }}</span>
+        <span class="stat" title="返信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M21 11.5a7.5 7.5 0 0 1-10.9 6.7L4 20l1.8-5.3A7.5 7.5 0 1 1 21 11.5z"/></svg>{{ t.reply_count }}</span>
         <div class="footer-right">
             {# IGもブックマークできる。画像はX-Ray側にコピーするので
                ig-ray のキャッシュが消えても残る。 #}
             {% if show_bookmark %}
             <button class="bm-btn {% if t.is_bookmarked %}marked{% endif %}"
                     data-tid="{{ t.tweet_id }}" onclick="toggleBookmark(this)"
-                    title="ブックマーク">{% if t.is_bookmarked %}★{% else %}☆{% endif %}</button>
+                    title="ブックマーク"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="14" height="14" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.5 9.7l5.9-.9z"/></svg></button>
             {% endif %}
             {% if t.display_imgs %}
             <button class="dl-btn" data-imgs="{{ t.media_b64 }}" data-handle="{{ t.screen_name }}"
@@ -133,9 +150,19 @@
             {% endif %}
             {% if t.source == 'ig' %}
             <button class="bm-btn" title="このアカウントをミュート"
-                    onclick="igMute(this, '{{ t.screen_name }}')">🔇</button>
+                    onclick="muteFromCard(this, '{{ t.screen_name }}', 'ig')">🔇</button>
             <a href="{{ t.url }}" target="_blank" class="tweet-link">Instagramで見る →</a>
             {% else %}
+            {# Xのミュートは「リポスト元」を伏せるためのもの。
+               監視対象（この投稿の主）は伏せられないので、
+               ボタンを出すのはリポスト元・引用元があるときだけ。 #}
+            {% if is_rt %}
+            <button class="bm-btn" title="@{{ rt_user }} のリポストを伏せる"
+                    onclick="muteFromCard(this, '{{ rt_user }}', 'x')">🔇</button>
+            {% elif t.quoted and t.quoted.screen_name %}
+            <button class="bm-btn" title="@{{ t.quoted.screen_name }} の引用リポストを伏せる"
+                    onclick="muteFromCard(this, '{{ t.quoted.screen_name }}', 'x')">🔇</button>
+            {% endif %}
             <a href="{{ t.url }}" target="_blank" class="tweet-link">Xで見る →</a>
             {% endif %}
         </div>
@@ -175,9 +202,9 @@
     </div>
     {% endif %}
     <div class="tweet-footer">
-        <span class="stat">♥ {{ r.like_count }}</span>
-        <span class="stat">🔁 {{ r.retweet_count }}</span>
-        <span class="stat">💬 {{ r.reply_count }}</span>
+        <span class="stat" title="いいね"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M12 20s-7-4.5-7-9.5A3.5 3.5 0 0 1 12 8a3.5 3.5 0 0 1 7 2.5c0 5-7 9.5-7 9.5z"/></svg>{{ r.like_count }}</span>
+        <span class="stat" title="リポスト"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M4 9V7a2 2 0 0 1 2-2h11"/><path d="m14 2 3 3-3 3"/><path d="M20 15v2a2 2 0 0 1-2 2H7"/><path d="m10 22-3-3 3-3"/></svg>{{ r.retweet_count }}</span>
+        <span class="stat" title="返信"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M21 11.5a7.5 7.5 0 0 1-10.9 6.7L4 20l1.8-5.3A7.5 7.5 0 1 1 21 11.5z"/></svg>{{ r.reply_count }}</span>
         <div class="footer-right">
             {% if r.display_imgs %}
             <button class="dl-btn" data-imgs="{{ r.media_b64 }}" data-handle="{{ r.screen_name }}"

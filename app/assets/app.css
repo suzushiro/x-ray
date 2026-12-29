@@ -1,0 +1,1132 @@
+/*
+ * X-Ray の見た目（v63 から Tailwind CSS v4）
+ *
+ * ここは**原稿**。配るのは `app/static/app.css`（生成物）で、
+ * サーバ側ではビルドしない。作り直し方は README の
+ * 「見た目を直すとき」を参照。
+ *
+ *   npx @tailwindcss/cli -i app/assets/app.css -o app/static/app.css --minify
+ *
+ * 方針:
+ *   - 色は意味で持つ（bg / surface / line / ink / dim / accent）。
+ *     ライトとダークは **同じ変数名の中身を差し替える**だけにして、
+ *     テンプレート側に dark: を撒かない。塗り忘れが出ないため。
+ *   - クラス名は既存のまま。JS（ライトボックス・無限スクロール・
+ *     ミュート）とテストがクラス名で要素を掴んでいる。
+ */
+
+@import "tailwindcss";
+@source "../templates";
+
+/* data-theme で切り替える。<head> の先読みスクリプトが
+   描画前に属性を立てるので、チカチカしない。 */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+    /* アイボリー地・極細の罫線・ほぼ無彩色。
+       色で目立たせるのではなく、余白と罫線で区切る。 */
+    --c-bg: #f1efe8;
+    --c-surface: #f6f4ee;
+    --c-surface-2: #e8e5db;
+    --c-line: #ddd9cc;
+    /* スレッドのかぎ線。枠(--c-line)より一段濃く、文字(--c-dim)より淡い */
+    --c-thread: #c2bca9;
+    --c-ink: #1c1b17;
+    --c-dim: #6b675e;
+    /* 強調は色ではなく濃さ。押せるものは地と同じ墨色で塗る */
+    --c-accent: #1c1b17;
+    --c-accent-soft: #e4e0d3;
+    --c-accent-ink: #1c1b17;
+    --c-on-accent: #f6f4ee;
+    /* 唯一の色。通知と異常にだけ使う */
+    --c-alert: #d6492b;
+    --c-ok: #3f6b4a;
+    --c-warn: #8a6118;
+    --c-danger: #b23a22;
+    --c-shadow: none;
+    --video-overlay: rgb(28 27 23 / 0.35);
+    color-scheme: light;
+}
+
+[data-theme="dark"] {
+    /* 同じ考え方のまま、地を温かみのある暗色に。
+       青寄りの黒にすると、アイボリーの明るい面と別物の見た目になる。 */
+    --c-bg: #14130f;
+    --c-surface: #1b1a15;
+    --c-surface-2: #272520;
+    --c-line: #302d25;
+    --c-thread: #4a463b;
+    --c-ink: #ece8dd;
+    --c-dim: #938d80;
+    --c-accent: #ece8dd;
+    --c-accent-soft: #2b2822;
+    --c-accent-ink: #ece8dd;
+    --c-on-accent: #14130f;
+    --c-alert: #f0775f;
+    --c-ok: #7fc08f;
+    --c-warn: #d8a543;
+    --c-danger: #f0775f;
+    --c-shadow: none;
+    --video-overlay: rgb(0 0 0 / 0.5);
+    color-scheme: dark;
+}
+
+@theme {
+    --color-bg: var(--c-bg);
+    --color-surface: var(--c-surface);
+    --color-surface-2: var(--c-surface-2);
+    --color-line: var(--c-line);
+    --color-ink: var(--c-ink);
+    --color-dim: var(--c-dim);
+    --color-accent: var(--c-accent);
+    --color-accent-soft: var(--c-accent-soft);
+    --color-accent-ink: var(--c-accent-ink);
+    --color-on-accent: var(--c-on-accent);
+    --color-alert: var(--c-alert);
+    --color-ok: var(--c-ok);
+    --color-warn: var(--c-warn);
+    --color-danger: var(--c-danger);
+
+    --font-sans: Inter, -apple-system, "Hiragino Sans", "Yu Gothic",
+        "Noto Sans JP", sans-serif;
+    --font-mono: ui-monospace, "SFMono-Regular", Menlo, "DejaVu Sans Mono", monospace;
+
+    /* 左サイドバーの幅。本文側の余白と揃える必要があるので変数で持つ */
+    /* アイコンだけの細いレール。文字は入れない */
+    --spacing-rail: 84px;
+    --radius-card: 14px;
+}
+
+/* 旧テンプレートが参照している変数名。消すと取りこぼすので橋渡し。 */
+:root, [data-theme="dark"] {
+    --bg: var(--c-bg);
+    --surface: var(--c-surface);
+    --surface-hover: var(--c-surface-2);
+    --border: var(--c-line);
+    --text: var(--c-ink);
+    --text-dim: var(--c-dim);
+    --accent: var(--c-accent);
+    --input-bg: var(--c-surface);
+}
+
+@layer base {
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    .no-transition * { transition: none !important; }
+
+    body {
+        background: var(--c-bg);
+        color: var(--c-ink);
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+        font-feature-settings: "palt";
+        transition: background .2s, color .2s;
+    }
+
+    /* 左のサイドバーぶん。ナビを持つページだけ空ける。
+       管理画面のようにナビの無いページまで空けると、左が丸ごと余る。 */
+    body:has(.xnav) { padding-left: var(--spacing-rail); }
+
+    a { color: var(--c-accent); }
+    input, textarea, select, button { font-family: inherit; }
+    ::selection { background: var(--c-accent-soft); }
+}
+
+@layer components {
+
+    /* ===== 左のアイコンレール =====
+       クラス名は `.xnav` のまま。印を変えるとJS・テストが掴めなくなる。
+       文字は置かず、アイコンだけ。どの画面かは地の色で示す。 */
+    .xnav {
+        @apply fixed left-0 top-0 bottom-0 z-20 flex flex-col items-center gap-1
+               overflow-y-auto border-r py-4;
+        width: var(--spacing-rail);
+        background: var(--c-bg);
+        border-color: var(--c-line);
+        scrollbar-width: none;
+    }
+    .xnav::-webkit-scrollbar { display: none; }
+    .xnav::before {
+        content: "X-RAY";
+        @apply mb-5 text-[11px] font-bold;
+        font-family: var(--font-mono);
+        letter-spacing: .14em;
+        color: var(--c-ink);
+    }
+    /* 版はレールの足元に小さく。B150 の BETA と同じ置き方 */
+    .xnav::after {
+        content: attr(data-version);
+        @apply pt-4 pb-1 text-[10px];
+        font-family: var(--font-mono);
+        letter-spacing: .12em;
+        color: var(--c-dim);
+    }
+    .xnav a {
+        @apply flex size-11 shrink-0 items-center justify-center rounded-xl
+               text-[17px] leading-none no-underline;
+        color: var(--c-dim);
+        transition: background .12s, color .12s;
+    }
+    .xnav a:hover { background: var(--c-surface-2); color: var(--c-ink); }
+    /* 管理（設定）は他と役割が違うので、少し離して足元に置く */
+    .xnav a.xnav-last { @apply mt-auto; }
+    .xnav a.active { background: var(--c-accent-soft); color: var(--c-ink); }
+
+    /* 異常のときだけ Status に出す丸。
+       狭い画面ではヘッダーの稼働バーを隠すので、これが唯一の合図になる。
+       地の色で縁を取って、アイコンの線に重なっても形が分かるようにする。 */
+    .xnav a { position: relative; }
+    .nav-badge {
+        @apply absolute block rounded-full;
+        top: 6px; right: 6px; width: 9px; height: 9px;
+        border: 2px solid var(--c-bg);
+        background: var(--c-alert);
+    }
+    .nav-badge-warn { background: var(--c-warn); }
+    /* アイコンの下に出す小さなラベル。絵文字だけだと意味が取りづらい */
+    .xnav a span { @apply hidden; }
+
+    /* 出自の切り替えはレールに入らないので、ヘッダーへ移した */
+    .nav-src { @apply flex items-center gap-1.5; }
+    .src-select {
+        @apply min-h-9 rounded-full border px-3 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-ink);
+        cursor: pointer;
+            line-height: 1;
+    }
+    .src-select:hover { background: var(--c-surface-2); }
+    .src-warn { @apply text-xs; color: var(--c-alert); }
+
+    /* ===== ヘッダー =====
+       見出しは大きく、説明は小さく。線は下の1本だけ。 */
+    header {
+        @apply sticky top-0 z-10 flex flex-wrap items-start gap-3 border-b px-8 pb-4 pt-6;
+        background: color-mix(in srgb, var(--c-bg) 96%, transparent);
+        backdrop-filter: blur(8px);
+        border-color: var(--c-line);
+    }
+    .header-left { @apply min-w-0 flex-1; }
+    header h1 {
+        @apply text-[26px] font-semibold;
+        letter-spacing: -.02em;
+        line-height: 1.2;
+    }
+    .alpha, .version {
+        @apply ml-1.5 align-middle text-[10px] font-normal uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .1em;
+        color: var(--c-dim);
+    }
+    .meta {
+        @apply mt-1.5 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .07em;
+        color: var(--c-dim);
+    }
+
+    .github-btn, .manage-btn {
+        @apply flex size-9 shrink-0 items-center justify-center rounded-full;
+        color: var(--c-dim);
+        transition: color .15s, background .15s;
+    }
+    .github-btn:hover, .manage-btn:hover {
+        background: var(--c-surface-2); color: var(--c-ink);
+    }
+    .theme-btn {
+        @apply flex min-h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full
+               border px-3.5 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        background: var(--c-surface);
+        border-color: var(--c-line);
+        color: var(--c-ink);
+        transition: background .15s;
+            line-height: 1;
+    }
+    .theme-btn:hover { background: var(--c-surface-2); }
+
+    /* 取得できていない等の警告。唯一、色で言う場所 */
+    .health {
+        @apply mt-2 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px];
+        font-family: var(--font-mono);
+        letter-spacing: .04em;
+    }
+    .health-ok { background: color-mix(in srgb, var(--c-ok) 14%, transparent);
+                 color: var(--c-ok); }
+    .health-warn { background: color-mix(in srgb, var(--c-warn) 16%, transparent);
+                   color: var(--c-warn); }
+    .health-error {
+        @apply font-semibold;
+        background: color-mix(in srgb, var(--c-alert) 16%, transparent);
+        color: var(--c-alert);
+    }
+    .health-account { @apply font-semibold; }
+    .health-link { @apply underline; color: inherit; }
+
+    /* ===== カテゴリタブ =====
+       丸い錠剤をやめて下線に。数が多いので横スクロールは残す。
+
+       **見切れていることが分かるようにする。** 帯だけだと、右に
+       まだ続いていることが画面から読み取れない（スクロールバーは
+       隠してある）。両端に送りのボタンと影を出し、端に着いたら
+       そのボタンを無効にする。 */
+    .tabs-wrap {
+        @apply sticky z-[9] mx-auto flex w-full items-center gap-1 border-b px-4;
+        top: 0;
+        max-width: 1120px;
+        background: var(--c-bg);
+        border-color: var(--c-line);
+    }
+    .tabs {
+        @apply flex min-w-0 flex-1 gap-6 overflow-x-auto scroll-smooth px-1;
+        scrollbar-width: none;
+        /* 続きがある側だけ端をぼかす。JSが付ける印で切り替える */
+        -webkit-mask-image: var(--tabs-mask, none);
+        mask-image: var(--tabs-mask, none);
+    }
+    .tabs::-webkit-scrollbar { display: none; }
+    .tabs-wrap.can-left  { --tabs-mask: linear-gradient(90deg, transparent, #000 28px); }
+    .tabs-wrap.can-right { --tabs-mask: linear-gradient(90deg, #000 calc(100% - 28px), transparent); }
+    .tabs-wrap.can-left.can-right {
+        --tabs-mask: linear-gradient(90deg, transparent, #000 28px,
+                     #000 calc(100% - 28px), transparent);
+    }
+
+    .tabs-arrow {
+        @apply flex size-8 shrink-0 cursor-pointer items-center justify-center
+               rounded-full border text-[15px] leading-none;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-ink);
+        transition: opacity .12s, background .12s;
+    }
+    .tabs-arrow:hover { background: var(--c-surface-2); }
+    .tabs-arrow:disabled { @apply cursor-default opacity-25; }
+    /* ‹ › は字面が中心からずれているので、片側だけ寄せて見た目を揃える */
+    .tabs-prev { padding-right: 2px; }
+    .tabs-next { padding-left: 2px; }
+    /* 収まりきっているときは出さない */
+    .tabs-wrap:not(.scrollable) .tabs-arrow { @apply hidden; }
+
+    .tab {
+        @apply inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap
+               border-b-2 border-transparent text-[13px] no-underline;
+        color: var(--c-dim);
+        transition: color .12s, border-color .12s;
+    }
+    .tab:hover { color: var(--c-ink); }
+    .tab.active {
+        @apply font-semibold;
+        border-bottom-color: var(--c-ink);
+        color: var(--c-ink);
+    }
+    .tab .badge {
+        @apply border-0 bg-transparent p-0 text-[11px] tabular-nums;
+        font-family: var(--font-mono);
+        color: var(--c-dim);
+    }
+
+    /* ===== 本文の列 ===== */
+    /* 本文は読み幅で止める。横に伸ばすと1行が長くなりすぎる。
+   余った右側は稼働状態のカラムに使う（`.with-rail`）。
+   ギャラリーだけは別で、画面幅いっぱいに敷き詰める。 */
+    main { @apply mx-auto max-w-[680px] px-6 pb-16; }
+
+    /* ===== 本文 ＋ 右の稼働状態 =====
+       Xの右メニューと同じ置き方。横幅が足りない画面では消す
+       （本文を削ってまで出すものではない）。 */
+    .with-rail {
+        @apply mx-auto flex items-start justify-center gap-7 px-6;
+        max-width: 1120px;
+    }
+    .with-rail main { @apply mx-0 max-w-[680px] flex-1 px-0; min-width: 0; }
+
+    .status-rail {
+        @apply sticky flex w-[300px] shrink-0 flex-col gap-3.5 pt-4;
+        /* ヘッダー＋タブの高さはJSが測って --sticky-top に入れる。
+           決め打ちにすると、警告が出て帯が高くなった時に潜る。 */
+        top: calc(var(--sticky-top, 84px) + 14px);
+    }
+    .sr-card {
+        @apply rounded-xl border px-4 py-4;
+        background: var(--c-surface);
+        border-color: var(--c-line);
+    }
+    .sr-title {
+        @apply mb-3 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .1em;
+        color: var(--c-dim);
+    }
+    .sr-stat { @apply mb-3 flex flex-wrap items-baseline gap-x-2; }
+    .sr-stat:last-of-type { @apply mb-0; }
+    .sr-label {
+        @apply w-full text-[10px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        color: var(--c-dim);
+    }
+    .sr-num {
+        @apply text-[22px] font-semibold tabular-nums;
+        letter-spacing: -.02em;
+    }
+    .sr-num-sm { @apply text-[18px]; }
+    .sr-delta {
+        @apply text-[11px] tabular-nums;
+        font-family: var(--font-mono);
+        color: var(--c-dim);
+    }
+    .sr-line {
+        @apply mt-2.5 flex items-center gap-2 text-[12px];
+        color: var(--c-ink);
+    }
+    .sr-dot { @apply size-1.5 shrink-0 rounded-full; background: var(--c-ok); }
+    .sr-dot.bad { background: var(--c-alert); }
+    .sr-note {
+        @apply mt-1 pl-3.5 text-[11px];
+        color: var(--c-dim);
+    }
+    .sr-foot {
+        @apply mt-3 border-t pt-2.5 text-[11px];
+        font-family: var(--font-mono);
+        border-color: var(--c-line);
+        color: var(--c-dim);
+    }
+    .sr-more {
+        @apply mt-3 inline-block text-[11px] uppercase no-underline;
+        font-family: var(--font-mono);
+        letter-spacing: .07em;
+        color: var(--c-ink);
+    }
+    .sr-more:hover { @apply underline; }
+
+    /* ヘッダーとタブも同じ列幅に収める。全幅のままだと、
+       本文が中央に寄っているのに線だけ端まで伸びて見える。 */
+    body:has(.status-rail) header {
+        @apply mx-auto w-full;
+        max-width: 1120px;
+    }
+
+    /* ===== 投稿カード =====
+       A案: 1件ずつ独立したカード。下線で区切る旧版より、
+       画像の多い投稿が続いても切れ目が分かる。 */
+    .tweet {
+        @apply mt-4 rounded-xl border px-6 py-5;
+        background: var(--c-surface);
+        border-color: var(--c-line);
+        transition: border-color .12s;
+    }
+    .tweet:hover { border-color: color-mix(in srgb, var(--c-dim) 40%, var(--c-line)); }
+
+    /* 自己リプライはぶら下げる。
+       以前は左脇に短い縦線を置くだけだったが、**どちらの投稿にも
+       触れていない浮いた線**なので、何を指しているのか分からなかった。
+       親の下端から降りて、返信の方へ曲がって入る「かぎ線」にする。 */
+    .tweet.self-reply { @apply relative mt-2.5 ml-8; }
+    .reply-connector {
+        @apply absolute pointer-events-none;
+        /* 上は親カードの枠に少し食い込ませ、右は返信カードの左端まで。
+           どちらにも接していないと「ぶら下がり」に見えない。 */
+        left: -20px; top: -12px; width: 20px; height: 30px;
+        /* 枠線と同じ濃さだと背景に溶ける（「分かりづらい」の半分はこれ）。
+           枠より一段はっきりさせて、線として読めるようにする。 */
+        border-left: 2px solid var(--c-thread);
+        border-bottom: 2px solid var(--c-thread);
+        border-bottom-left-radius: 10px;
+    }
+    /* 曲がった先に小さな点。線の終点が返信を指していることを示す */
+    .reply-connector::after {
+        content: ""; @apply absolute rounded-full;
+        right: -3px; bottom: -3px; width: 6px; height: 6px;
+        background: var(--c-thread);
+    }
+    .tweet.self-reply:hover .reply-connector,
+    .tweet.self-reply:hover .reply-connector::after {
+        border-color: var(--c-dim); background-color: var(--c-dim);
+    }
+
+    /* リポスト。左の帯で区別する */
+    .tweet.is-rt { border-left: 2px solid var(--c-dim); }
+    .rt-header {
+        @apply mb-2.5 flex items-center gap-1.5 text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .06em;
+        color: var(--c-dim);
+    }
+    .rt-header a { @apply no-underline; color: var(--c-dim); }
+    .rt-header a:hover { @apply underline; }
+
+    .tweet-head { @apply mb-1 flex flex-wrap items-center gap-2; }
+    .tweet-name { @apply text-[15px] font-semibold; }
+    .tweet-handle { @apply text-[13px]; color: var(--c-dim); }
+    .tweet-time {
+        @apply ml-auto text-[11px] tabular-nums;
+        font-family: var(--font-mono);
+        letter-spacing: .04em;
+        color: var(--c-dim);
+    }
+
+    .src-badge {
+        @apply rounded-full border px-2 py-0.5 align-middle text-[10px] uppercase leading-none;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        border-color: var(--c-line);
+        background: var(--c-surface-2);
+        color: var(--c-dim);
+            line-height: 1;
+    }
+    .src-ig {
+        border-color: color-mix(in srgb, var(--c-alert) 45%, transparent);
+        background: transparent;
+        color: var(--c-alert);
+    }
+
+    .avatar {
+        @apply flex size-10 shrink-0 items-center justify-center overflow-hidden
+               rounded-full border text-xs font-bold;
+        background: var(--c-surface-2);
+        border-color: var(--c-line);
+        color: var(--c-dim);
+    }
+    .avatar img { @apply size-full rounded-full object-cover; }
+
+    .tweet-cats { @apply mb-2.5 flex flex-wrap gap-1.5; }
+    .cat-pill {
+        @apply rounded-full border px-2.5 py-1 text-[10px] uppercase leading-none;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        border-color: var(--c-line);
+        color: var(--c-dim);
+            line-height: 1;
+    }
+
+    .tweet-content {
+        @apply mb-3 text-[15px] leading-[1.75] break-words whitespace-pre-wrap;
+    }
+
+    /* 画像 */
+    .tweet-media {
+        @apply mb-2 overflow-hidden rounded-xl border;
+        border-color: var(--c-line);
+        /* 列より広い写真は入らない */
+        max-width: 100%;
+    }
+    .tweet-media img { @apply block w-full cursor-zoom-in; transition: opacity .1s; }
+    .tweet-media img:hover { @apply opacity-90; }
+    .tweet-media.single img {
+        @apply object-contain;
+        max-height: 460px;
+        background: var(--c-surface-2);
+    }
+    /* カードが広がっても1枚が間延びしないよう、幅で枚数を決める */
+    .tweet-media.multi {
+        @apply grid grid-cols-2 gap-0.5;
+    }
+    .tweet-media.multi img { @apply h-48 object-cover; }
+
+    .media-deleted {
+        @apply mb-2 flex items-center gap-2 rounded-xl border border-dashed
+               px-3 py-2.5 text-[13px];
+        border-color: var(--c-line);
+        color: var(--c-dim);
+    }
+    .media-deleted::before { content: "🗑"; @apply text-[15px]; }
+    .media-deleted.inline { @apply -mt-0.5 px-3 py-1.5 text-xs; }
+
+    /* 動画 */
+    .video-thumb {
+        @apply relative mb-2 block cursor-pointer overflow-hidden rounded-xl
+               border no-underline;
+        border-color: var(--c-line);
+    }
+    .video-thumb img { @apply block w-full object-cover; max-height: 380px; }
+    .video-thumb .play-overlay {
+        @apply absolute inset-0 flex items-center justify-center;
+        background: var(--video-overlay);
+        transition: background .15s;
+    }
+    .video-thumb:hover .play-overlay { background: rgb(0 0 0 / 0.55); }
+    .play-btn {
+        @apply flex size-14 items-center justify-center rounded-full;
+        background: rgb(255 255 255 / 0.92);
+    }
+    .play-btn svg { @apply ml-0.5 size-6; fill: #111; }
+    .video-label {
+        @apply absolute bottom-2.5 left-3 rounded px-2 py-0.5 text-[11px] text-white;
+        background: rgb(0 0 0 / 0.6);
+    }
+    /* 押して落とす動画（v77）。ボタンにしても見た目はサムネのまま */
+    .video-open {
+        @apply relative block w-full cursor-pointer border-0 p-0 text-left;
+        background: none;
+    }
+    .video-thumb video { @apply block w-full rounded-xl; max-height: 380px;
+        background: #000; }
+    .video-thumb.is-loading .play-btn { animation: vpulse 1s ease-in-out infinite; }
+    @keyframes vpulse { 50% { opacity: .45; } }
+    .video-error {
+        @apply mb-2 rounded-lg px-3 py-2 text-xs;
+        background: var(--c-surface-2); color: var(--c-dim);
+    }
+    .video-error a { color: var(--c-ink); }
+
+    /* 動画タブ（v77）。1本ずつカードで並べる */
+    .vid-list { @apply grid gap-4; grid-template-columns:
+        repeat(auto-fill, minmax(280px, 1fr)); }
+    .vid-card {
+        @apply overflow-hidden rounded-xl border;
+        border-color: var(--c-line); background: var(--c-surface);
+    }
+    .vid-card .video-thumb { @apply mb-0 rounded-none border-0; }
+    /* サムネイルが読めなくても形が崩れないよう、枠の高さを決めておく。
+       投稿が消えると twimg のサムネイルも消えるので、これは普通に起きる。 */
+    .vid-shot { @apply relative block w-full overflow-hidden;
+        aspect-ratio: 16 / 9; background: var(--c-surface-2); }
+    .vid-shot img { @apply absolute inset-0 size-full object-cover; }
+    /* 再生ボタンと重ならないよう下に寄せる */
+    .vid-shot.no-thumb::after {
+        content: "サムネイルなし";
+        @apply absolute inset-x-0 bottom-2 text-center text-[11px];
+        color: var(--c-dim);
+    }
+    .vid-card video { @apply rounded-none; }
+    .vid-meta { @apply p-3; }
+    .vid-who { @apply flex items-center gap-2 text-[13px]; }
+    .vid-who a { color: var(--c-ink); }
+    .vid-who .muted { color: var(--c-dim); }
+    .vid-size {
+        @apply ml-auto text-[11px] tabular-nums;
+        font-family: var(--font-mono); color: var(--c-dim);
+    }
+    .vid-text {
+        @apply mt-1.5 text-[13px];
+        color: var(--c-dim);
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+    .vid-actions { @apply mt-2.5 flex items-center gap-2; }
+
+    /* フッター */
+    .tweet-footer {
+        @apply mt-1 flex items-center gap-4 text-[11px];
+        font-family: var(--font-mono);
+        color: var(--c-dim);
+    }
+    .stat { @apply flex items-center gap-1.5 tabular-nums; }
+    .footer-right { @apply ml-auto flex items-center gap-2; }
+
+    .dl-btn, .bm-btn, .tumblr-btn {
+        @apply inline-flex cursor-pointer items-center justify-center gap-1
+               rounded-lg border text-xs;
+        background: transparent;
+        border-color: var(--c-line);
+        color: var(--c-dim);
+        transition: background .1s, color .1s, border-color .1s;
+    }
+    .dl-btn { @apply min-h-8 px-2.5; }
+    .dl-btn:hover { background: var(--c-surface-2); color: var(--c-ink); }
+    .dl-btn.done { color: var(--c-ok); border-color: var(--c-ok); }
+
+    .bm-btn { @apply size-9 border-0; }
+    .bm-btn:hover { background: var(--c-surface-2); color: var(--c-ink); }
+    /* 点いているときだけ塗りつぶす。色は増やさず墨色のまま */
+    .bm-btn.marked { color: var(--c-ink); }
+    .bm-btn.marked svg path { fill: currentColor; }
+
+    .tumblr-btn {
+        @apply size-8 font-bold;
+        font-family: Georgia, serif;
+        font-size: 15px;
+        line-height: 1;
+    }
+    .tumblr-btn:hover { background: #00b8ff; border-color: #00b8ff; color: #0a1620; }
+
+    .tweet-link {
+        @apply text-[11px] uppercase no-underline;
+        font-family: var(--font-mono);
+        letter-spacing: .07em;
+        color: var(--c-ink);
+    }
+    .tweet-link:hover { @apply underline; }
+
+    .empty { @apply px-5 py-16 text-center; color: var(--c-dim); }
+    .status-link {
+        @apply fixed bottom-4 right-4 rounded-full border px-3.5 py-2 text-xs no-underline;
+        background: var(--c-surface);
+        border-color: var(--c-line);
+        color: var(--c-dim);
+        box-shadow: var(--c-shadow);
+    }
+
+    /* ===== 引用リポストのカード ===== */
+    .quoted-card {
+        @apply mt-2.5 mb-1 block rounded-xl border px-3 py-2.5 no-underline;
+        border-color: var(--c-line);
+        background: var(--c-bg);
+        color: inherit;
+        transition: background .15s;
+    }
+    .quoted-card:hover { background: var(--c-surface-2); }
+    .quoted-head { @apply flex flex-wrap items-center gap-1.5 text-[13px]; }
+    .quoted-avatar {
+        @apply inline-block size-5 shrink-0 overflow-hidden rounded-full;
+        background: var(--c-line);
+    }
+    .quoted-avatar img { @apply size-full object-cover; }
+    .quoted-name { @apply font-semibold; }
+    .quoted-handle, .quoted-time { @apply text-xs; color: var(--c-dim); }
+    .quoted-time::before { content: "· "; }
+    .quoted-content { @apply mt-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap; }
+    .quoted-media { @apply mt-2 grid gap-1 overflow-hidden rounded-[10px]; }
+    .quoted-media.single { @apply grid-cols-1; }
+    .quoted-media.multi { @apply grid-cols-2; }
+    .quoted-media img { @apply block size-full object-cover; max-height: 260px; }
+    .quoted-foot { @apply mt-1.5 text-xs; color: var(--c-dim); }
+
+    /* ===== スペース ===== */
+    .space-card {
+        @apply mb-2.5 flex items-center gap-3 rounded-xl border px-3.5 py-3 no-underline;
+        border-color: #7c3aed44;
+        background: color-mix(in srgb, #7c3aed 9%, transparent);
+        transition: background .15s;
+    }
+    .space-card:hover { background: color-mix(in srgb, #7c3aed 16%, transparent); }
+    .space-icon {
+        @apply flex size-10 shrink-0 items-center justify-center rounded-full text-[19px];
+        background: #7c3aed;
+    }
+    .space-body { @apply flex flex-col gap-0.5; }
+    .space-label { @apply text-sm font-bold; color: #a855f7; }
+    .space-sub { @apply text-xs; color: var(--c-dim); }
+
+    /* ===== ギャラリー ===== */
+    .infinite-sentinel { @apply h-px w-full; }
+    .gallery-grid .infinite-sentinel { grid-column: 1 / -1; grid-row-end: span 1; }
+    .infinite-status { @apply min-h-5 p-5 text-center text-[13px]; color: var(--c-dim); }
+    /* ===== ギャラリー（Pinterest式の段組み） =====
+
+       **正方形に切り抜かない。** 写真そのものの縦横比で積む。
+       切り抜くと、縦位置の写真とパノラマが同じ四角になって見分けがつかない。
+
+       CSSの `columns` ではなく **グリッド＋行またぎ** にしてある。
+       `columns` は上から下へ流すので、無限スクロールで後ろに足すたび
+       **既に見ている画像が別の列へ飛ぶ**。グリッドなら並び順は
+       左から右のままで、足しても前の位置が動かない。
+
+       1行を4pxにして、画像の高さぶんだけ span させる（JS側で計算）。
+       JSが動くまでは下の既定値で、ひとまず縦に並ぶ。 */
+    .gallery-grid {
+        @apply grid items-start px-6 pb-8 pt-3;
+        grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+        grid-auto-rows: 4px;
+        column-gap: 14px;
+    }
+    .gallery-item {
+        @apply relative mb-3.5 block w-full cursor-zoom-in overflow-hidden rounded-xl;
+        background: var(--c-surface-2);
+        grid-row-end: span 60;
+    }
+    /* 高さが決まったものは、計算結果で上書きする */
+    .gallery-item.sized { grid-row-end: var(--span); }
+    .gallery-item img {
+        @apply block h-auto w-full;
+        transition: opacity .2s;
+    }
+    .gallery-item:hover img { @apply opacity-85; }
+    .gallery-item .gi-overlay {
+        @apply absolute inset-x-0 bottom-0 px-3 pb-2 pt-6 text-[11px] text-white opacity-0;
+        font-family: var(--font-mono);
+        letter-spacing: .04em;
+        background: linear-gradient(transparent, rgb(0 0 0 / 0.75));
+        transition: opacity .15s;
+    }
+    .gallery-item:hover .gi-overlay { @apply opacity-100; }
+
+    /* ===== ページ送り（無限スクロールが効かない環境向けに残す） ===== */
+    .pagination { @apply flex justify-center gap-2.5 p-5; }
+    .pagination a, .pagination span {
+        @apply rounded-lg border px-4 py-2 text-[13px] no-underline;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-ink);
+    }
+    .pagination a:hover { background: var(--c-surface-2); }
+    .pagination .disabled { @apply pointer-events-none opacity-40; }
+
+    /* ===== 検索 ===== */
+    .search-box { @apply mx-auto my-4 flex max-w-[680px] gap-2 px-6; }
+    .search-box input {
+        @apply min-h-12 flex-1 rounded-full border px-5 text-sm;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-ink);
+    }
+    .search-box input:focus-visible {
+        outline: 2px solid var(--c-accent); outline-offset: 1px;
+    }
+    .search-box button {
+        @apply min-h-12 cursor-pointer rounded-full border-0 px-6 text-[11px]
+               font-semibold uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        background: var(--c-accent);
+        color: var(--c-on-accent);
+    }
+
+    .r18-toggle {
+        @apply inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3
+               text-xs no-underline;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-dim);
+    }
+    .r18-toggle.on { background: #dc2626; border-color: #dc2626; color: #fff; }
+
+    /* ===== 投稿主のページ ===== */
+    .profile-head {
+        @apply mx-auto max-w-[680px] border-b px-6 py-5;
+        border-color: var(--c-line);
+    }
+    .profile-top { @apply mb-3 flex items-center gap-3.5; }
+    .profile-avatar {
+        @apply size-16 overflow-hidden rounded-full border;
+        background: var(--c-surface-2);
+        border-color: var(--c-line);
+    }
+    .profile-avatar img { @apply size-full object-cover; }
+    .profile-name { @apply text-xl font-bold; }
+    .profile-handle { @apply text-sm; color: var(--c-dim); }
+    .profile-stats { @apply flex flex-wrap gap-5 text-[13px]; color: var(--c-dim); }
+    .profile-stats b { @apply tabular-nums; color: var(--c-ink); }
+    .profile-period { @apply mt-1.5 text-xs; color: var(--c-dim); }
+    .date-filter { @apply mt-3 flex flex-wrap items-center gap-2; }
+    .date-filter input[type="date"] {
+        @apply min-h-9 rounded-lg border px-2.5 text-[13px];
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-ink);
+    }
+    .date-filter button {
+        @apply min-h-9 cursor-pointer rounded-lg border-0 px-3.5 text-[13px] font-semibold;
+        background: var(--c-accent);
+        color: var(--c-on-accent);
+    }
+    .back-link { @apply text-[13px] no-underline; color: var(--c-dim); }
+    .back-link:hover { @apply underline; }
+
+    /* ===== ストレージ・状態・管理で使う箱 ===== */
+    .storage-wrap { @apply mx-auto my-5 max-w-[768px] px-6; }
+    .storage-card {
+        @apply mb-4 rounded-xl border p-6;
+        background: var(--c-surface);
+        border-color: var(--c-line);
+    }
+    .storage-row {
+        @apply flex justify-between gap-3 border-b py-2 text-sm;
+        border-color: var(--c-line);
+    }
+    .storage-row:last-child { @apply border-b-0; }
+    .storage-row .label {
+        @apply text-[11px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .07em;
+        color: var(--c-dim);
+    }
+    .storage-row .value { @apply font-semibold tabular-nums; font-family: var(--font-mono); }
+    .disk-bar {
+        @apply mt-2 h-2.5 overflow-hidden rounded-full;
+        background: var(--c-surface-2);
+    }
+    .disk-bar .fill { @apply h-full; background: var(--c-ink); }
+
+    /* ===== 汎用のボタンと小物 ===== */
+    /* `.btn` は主たる操作（追加する・保存する）。目立たせる。
+       並びの中の補助ボタンは `.st-btn` / `.btn-sub` を使う。 */
+    .btn {
+        @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5
+               rounded-full border-0 px-5 text-[11px] font-semibold uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        background: var(--c-accent);
+        color: var(--c-on-accent);
+        transition: filter .12s;
+            line-height: 1;
+    }
+    .btn:hover { filter: brightness(1.08); }
+
+    /* `.btn-sub` は単独でも使う（管理画面の「編集」など）。
+       `.btn` に足す飾りだと思って形を書かずにいたため、
+       余白も角丸も付かない裸の文字になっていた（v66で発覚）。 */
+    .st-btn, .btn-sub, .m-add, .m-edit, .tmb-go, .tmb-cancel {
+        @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5
+               rounded-full border px-4 text-[11px] font-semibold uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-ink);
+        transition: background .12s, border-color .12s;
+            line-height: 1;
+    }
+    .st-btn:hover, .btn-sub:hover, .m-add:hover, .m-edit:hover {
+        background: var(--c-surface-2);
+        filter: none;
+    }
+    .btn-danger, .danger {
+        @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-1.5
+               rounded-full border px-4 text-[11px] font-semibold uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        background: transparent;
+        border-color: color-mix(in srgb, var(--c-danger) 45%, transparent);
+        color: var(--c-danger);
+    }
+    .btn-danger:hover, .danger:hover {
+        background: color-mix(in srgb, var(--c-danger) 12%, transparent);
+    }
+    .st-btn:disabled, .btn:disabled { @apply cursor-default opacity-50; }
+    .btn:disabled:hover { filter: none; }
+    .st-actions { @apply flex flex-wrap items-center gap-2; }
+    .st-note, .note, .hint, .off-note {
+        @apply mt-1 text-xs leading-relaxed;
+        color: var(--c-dim);
+    }
+    .st-badge, .mini-pill, .badge {
+        @apply inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5
+               text-[10px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        border-color: var(--c-line);
+        color: var(--c-dim);
+            line-height: 1;
+    }
+    .msg { @apply text-[13px]; color: var(--c-dim); }
+    .msg.ok { color: var(--c-ok); }
+    .msg.err { color: var(--c-danger); }
+    /* 注意書き。管理画面の「削除は戻せません」のように、
+       読み飛ばされると困る文に付ける。 */
+    .warn {
+        @apply rounded-lg border px-3 py-2 text-[13px] leading-relaxed;
+        background: color-mix(in srgb, var(--c-warn) 12%, transparent);
+        border-color: color-mix(in srgb, var(--c-warn) 35%, transparent);
+        color: var(--c-warn);
+    }
+    /* 表のセルなど、箱にしたくない場所では文字色だけにする */
+    td.warn, span.warn, .st-table .warn {
+        @apply border-0 p-0 text-inherit;
+        background: none;
+    }
+    .muted { color: var(--c-dim); }
+    .section { @apply mb-5; }
+
+    /* ===== 管理画面 ===== */
+    .account-row {
+        @apply flex flex-wrap items-center gap-3 border-b py-2.5;
+        border-color: var(--c-line);
+    }
+    .account-row:last-child { @apply border-b-0; }
+    .account-info { @apply min-w-0 flex-1; }
+    .account-name { @apply text-sm font-semibold; }
+    .account-handle { @apply text-xs; color: var(--c-dim); }
+    .account-cats { @apply mt-1 flex flex-wrap gap-1; }
+    .row-btns { @apply flex shrink-0 flex-wrap gap-1.5; }
+    .edit-box {
+        @apply mt-2 rounded-xl border p-3.5;
+        border-color: var(--c-line);
+        background: var(--c-bg);
+    }
+    .cat-checks { @apply flex flex-wrap gap-2; }
+    .cat-check {
+        @apply inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-full
+               border px-3 text-xs;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-dim);
+            line-height: 1;
+    }
+    .cat-check input { @apply cursor-pointer; }
+    .e-name, .f-name, .f-handle, .e-cats, .f-cats, .m-add, .m-edit { @apply text-[13px]; }
+    .e-name, .f-name, .f-handle, .e-cats, .f-cats {
+        @apply min-h-11 rounded-[10px] border px-3;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-ink);
+    }
+
+    /* 出自タブ（管理画面・ミュート画面で共有） */
+    .src-tabs { @apply mb-4 flex flex-wrap gap-5 border-b; border-color: var(--c-line); }
+    .src-tab {
+        @apply inline-flex min-h-10 cursor-pointer items-center border-b-2
+               border-transparent px-1 text-[12px] uppercase;
+        font-family: var(--font-mono);
+        letter-spacing: .08em;
+        color: var(--c-dim);
+    }
+    .src-tab:hover { color: var(--c-ink); }
+    .src-tab.on {
+        @apply font-bold;
+        border-bottom-color: var(--c-ink);
+        color: var(--c-ink);
+    }
+    .src-pane { @apply hidden; }
+    .src-pane.on { @apply block; }
+
+    /* ミュート画面 */
+    .mute-add { @apply mb-3.5 flex flex-wrap gap-2; }
+    .mute-add input {
+        @apply min-h-11 flex-1 rounded-[10px] border px-3 text-sm;
+        border-color: var(--c-line);
+        background: var(--c-surface);
+        color: var(--c-ink);
+    }
+    .mute-msg { @apply mb-2.5 text-[13px]; }
+    .mute-msg.ok { color: var(--c-ok); }
+    .mute-msg.err { color: var(--c-danger); }
+
+    /* ===== ライトボックス ===== */
+    .lb-wrap {
+        @apply fixed inset-0 z-[9999] hidden flex-col;
+        background: rgb(0 0 0 / 0.93);
+    }
+    .lb-wrap.open { @apply flex; }
+    .lb-toolbar { @apply flex shrink-0 items-center justify-end gap-2 px-4 py-3; }
+    .lb-tbtn {
+        @apply flex min-h-10 cursor-pointer items-center gap-1.5 rounded-lg border
+               px-3.5 text-[13px] text-white;
+        background: rgb(255 255 255 / 0.12);
+        border-color: rgb(255 255 255 / 0.2);
+        transition: background .12s;
+    }
+    .lb-tbtn:hover { background: rgb(255 255 255 / 0.22); }
+    .lb-tbtn.lb-del:hover { background: #dc2626; }
+    .lb-body {
+        @apply relative flex flex-1 cursor-zoom-out items-center justify-center overflow-hidden;
+    }
+    .lb-body img { @apply max-h-full cursor-default rounded object-contain; max-width: 92%; }
+    .lb-nav-btn {
+        @apply absolute top-1/2 -translate-y-1/2 cursor-pointer rounded-lg border-0
+               px-2.5 py-3 text-[28px] leading-none text-white opacity-70;
+        background: rgb(255 255 255 / 0.1);
+    }
+    .lb-nav-btn:hover { @apply opacity-100; background: rgb(255 255 255 / 0.2); }
+    .lb-prev { @apply left-3; }
+    .lb-next { @apply right-3; }
+    .lb-counter {
+        @apply shrink-0 p-2.5 text-center text-xs;
+        color: rgb(255 255 255 / 0.5);
+    }
+
+    /* ===== Tumblr 共有 ===== */
+    .tmb-wrap {
+        @apply fixed inset-0 z-[1000] hidden items-center justify-center p-4;
+        background: rgb(0 0 0 / 0.6);
+    }
+    .tmb-wrap.open { @apply flex; }
+    .tmb-card {
+        @apply w-full max-w-[460px] overflow-hidden rounded-2xl border;
+        background: var(--c-bg);
+        border-color: var(--c-line);
+        box-shadow: 0 12px 40px rgb(0 0 0 / 0.5);
+    }
+    .tmb-head {
+        @apply flex items-center gap-2.5 border-b px-4.5 py-3.5 font-semibold;
+        border-color: var(--c-line);
+    }
+    .tmb-x { @apply ml-auto cursor-pointer text-xl; color: var(--c-dim); }
+    .tmb-body { @apply flex flex-col gap-3 px-4.5 py-4; }
+    .tmb-label { @apply mb-1.5 text-xs; color: var(--c-dim); }
+    .tmb-imgs-head, .tmb-field-head { @apply mb-1.5 flex items-baseline gap-2; }
+    .tmb-imgs-head .tmb-label, .tmb-field-head .tmb-label { @apply mb-0; }
+    .tmb-selall { @apply ml-auto cursor-pointer text-xs no-underline; color: var(--c-accent); }
+    .tmb-selall:hover { @apply underline; }
+    .tmb-imgs { @apply flex gap-1.5 overflow-x-auto pb-1.5; }
+    .tmb-cell { @apply relative flex-none cursor-pointer; }
+    .tmb-cell img {
+        @apply block h-20 rounded-md border-2 border-transparent object-cover opacity-40;
+        transition: opacity .1s, border-color .1s;
+    }
+    .tmb-cell:hover img { @apply opacity-75; }
+    .tmb-cell.selected img { @apply opacity-100; border-color: var(--c-accent); }
+    .tmb-badge {
+        @apply absolute left-1 top-1 hidden size-[18px] items-center justify-center
+               rounded-full text-[11px] font-bold;
+        background: var(--c-accent);
+        color: var(--c-on-accent);
+    }
+    .tmb-cell.selected .tmb-badge { @apply flex; }
+    .tmb-check {
+        @apply mt-1.5 flex cursor-pointer select-none items-center gap-1.5 text-xs;
+        color: var(--c-dim);
+    }
+    .tmb-check input { @apply w-auto cursor-pointer; }
+    .tmb-body textarea, .tmb-body input[type=text], .tmb-body select {
+        @apply w-full resize-y rounded-lg border px-2.5 py-2 text-[13px];
+        background: var(--c-surface);
+        border-color: var(--c-line);
+        color: var(--c-ink);
+    }
+    .tmb-note {
+        @apply rounded-lg border px-2.5 py-2 text-[11px];
+        background: var(--c-surface);
+        border-color: var(--c-line);
+        color: var(--c-dim);
+    }
+    .tmb-note.warn {
+        background: color-mix(in srgb, var(--c-warn) 14%, transparent);
+        border-color: color-mix(in srgb, var(--c-warn) 40%, transparent);
+        color: var(--c-warn);
+    }
+    .tmb-msg { @apply min-h-[1em] text-xs; color: var(--c-dim); }
+    .tmb-msg.err { color: var(--c-danger); }
+    .tmb-msg.ok { color: var(--c-ok); }
+    .tmb-msg a { color: var(--c-accent); }
+    .tmb-foot { @apply flex gap-2.5 border-t px-4.5 py-3.5; border-color: var(--c-line); }
+    .tmb-row { @apply flex gap-2.5; }
+    .tmb-cancel { @apply flex-1 rounded-full; background: transparent; }
+    .tmb-go {
+        @apply flex-[2] rounded-full border-0 font-bold;
+        background: #00b8ff;
+        color: #0a1620;
+    }
+    .tmb-go:disabled { @apply cursor-default opacity-50; }
+}
+
+/* ===== 狭い画面 =====
+   サイドバーは画面上部の横スクロールに戻す。スマホで232px
+   取られると本文が読めない。 */
+/* 右の稼働状態は、本文を削ってまで出さない */
+@media (max-width: 1080px) {
+    .status-rail { display: none; }
+    .with-rail { @apply px-0; max-width: none; }
+}
+
+@media (max-width: 860px) {
+    body:has(.xnav) { padding-left: 0; }
+    .xnav {
+        @apply static flex-row gap-1 overflow-x-auto border-b border-r-0 px-3 py-2;
+        width: auto;
+        position: sticky;
+        top: 0;
+    }
+    .xnav::before { @apply hidden; }
+    .xnav a { @apply min-h-10 px-2.5 text-[13px]; }
+    .nav-src { @apply px-0 py-0; }
+    .src-select { @apply min-h-10 flex-none; }
+    main, .search-box, .profile-head, .storage-wrap { @apply px-4; }
+    header, .tabs-wrap { @apply px-3; }
+
+    /* 稼働状態はヘッダーから降ろす。
+       スマホだと本文より先に3行ぶん占めるうえ、平常時は毎回同じことしか
+       言わない。異常は Status のアイコンに出る赤い丸（.nav-badge）で
+       知らせ、詳しくは状態の画面に置く。
+       **ヘッダーの中だけ**を隠す。ミュートなどページ本文の警告は残す。 */
+    header .health { display: none; }
+}
+
+/* 印刷と、動きを減らす設定 */
+@media (prefers-reduced-motion: reduce) {
+    * { transition: none !important; animation: none !important; }
+}

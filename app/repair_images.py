@@ -45,6 +45,7 @@ def main():
     n_relink = 0
     n_redl = 0
     n_null = 0
+    n_tombstoned = 0     # 手動削除済みなので取り直さなかったもの
 
     for r in rows:
         try:
@@ -76,6 +77,25 @@ def main():
 
             # (2) リモートURLから再DL
             remote = remotes[i] if i < len(remotes) else None
+
+            # 手動削除済みの画像は取り直さない。
+            #
+            # 墓標（deleted_media）は「その画像は二度と表示も取得もしない」
+            # という約束で、scraper.py の通常経路はこれを見ている。
+            # ここだけ見ていなかった。
+            #
+            # 手動削除するとその枠のパスは None になり、上の `if not p`
+            # で飛ぶので**自分の投稿では発火しない**。効くのは
+            # 「別の投稿が同じ画像URLを参照していて、そちらのファイルが
+            # 失われた」場合。表示は format_tweet が墓標で伏せるので
+            # 画面には出ないが、消したはずの画像を取り直してディスクに
+            # 置くことになる。
+            if remote and cu.is_deleted(conn, remote):
+                new_paths[i] = None
+                changed = True
+                n_tombstoned += 1
+                continue
+
             if remote and not NO_DOWNLOAD and not DRY_RUN:
                 lp = download_image(remote, screen_name, tweet_id, i + 1, persist=persist)
                 if lp:
@@ -116,6 +136,8 @@ def main():
     print(f"{tag}  パス貼り直し   : {n_relink} 枚")
     print(f"{tag}  再ダウンロード : {n_redl} 枚")
     print(f"{tag}  null化(リモート): {n_null} 枚")
+    if n_tombstoned:
+        print(f"{tag}  手動削除済みで取り直さず: {n_tombstoned} 枚")
     if DRY_RUN:
         print("\n実行するには --dry-run を外してください。")
 

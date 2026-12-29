@@ -1,0 +1,4 @@
+# Threads 取得（v80-b1）。HTTP だけなのでこれ1つ。
+# ふつうの requests だと TLS の指紋でブラウザでないと分かり、投稿の入っていない
+# ページが返ることがある。X側（twscrape）と同じ curl-cffi で Chrome を装う。
+curl_cffi==0.17.1

@@ -1,769 +1,298 @@
 # X-Ray
 
-監視対象のXアカウントの投稿を定期的に取得してアーカイブし、
-カテゴリ別に切り替えて閲覧できるセルフホスト型のWebビューア。
+監視対象の X アカウントの投稿を15分おきに取得してため込み、
+カテゴリ別に切り替えて読むためのセルフホスト型ビューア。
+Instagram のアーカイブを同じ画面に混ぜることもできる。
 
-自分用のツールとして作っているため、動作は無保証。
-X側の仕様変更で壊れることがある。
+X 側の仕様変更で普通に壊れるので、**壊れたときに気づけること**を設計の中心に置いている。
 
-## 技術スタック
+---
 
-| レイヤー | 技術 | 備考 |
-|---|---|---|
-| **スクレイピング** | [twscrape](https://github.com/vladkens/twscrape) | XのモバイルAPIを叩く非公式ライブラリ |
-| **HTTPバックエンド** | curl-cffi | CloudflareのTLSフィンガープリント対策 |
-| **認証方式** | クッキー認証（auth_token + ct0） | パスワードログインはbot判定でブロックされるため |
-| **データストア** | SQLite | WALモードで運用 |
-| **Webフレームワーク** | Flask | Jinja2テンプレートでSSRレンダリング |
-| **インフラ** | Docker Compose | workerとwebの2コンテナ構成 |
-| **定期実行** | cron（コンテナ内） | 15分おきにスクレイプ |
-| **フロントエンド** | Vanilla JS + CSS | フレームワーク不使用 |
-| **アイコン取得** | [unavatar.io](https://unavatar.io) | RT元アカウントのアイコン取得に使用 |
-| **動作環境** | Linux + Docker | セルフホスト想定 |
+## できること
+
+- 監視対象の投稿と画像をローカルに保存して、消えても残す
+- 動画は**再生ボタンを押したときだけ**落として、そのまま画面で再生
+- カテゴリのタブで切り替えて読む（タイムライン／Pinterest 風ギャラリー）
+- 本文の検索、ブックマーク、ミュート
+- **監視をやめても過去の投稿は残す**（巡回を止めるだけ。アーカイブとして読める）
+- 取得が黙って止まったら画面に出す
+- 指定のワードを投稿したら n8n 経由で Discord などへ飛ばす（任意）
+- Instagram のアーカイブを同じタイムラインに混ぜる（任意）
+- 見ている投稿をそのまま Tumblr へ投稿する（任意）
+
+## 必要なもの
+
+| | |
+|---|---|
+| 母艦 | Linux + Docker / Docker Compose |
+| X のアカウント | 取得用の捨て垢。**クッキー認証が実質必須**（パスワードログインは bot 判定で弾かれる） |
+| ディスク | 画像を貯めるぶん。カテゴリ単位で「永続」と「キャッシュ」を分けられる |
+
+Instagram・Tumblr・n8n・回線分離は**どれも任意**で、設定しなければ動かない。
 
 ## 構成
 
 ```
 worker (Python + twscrape + cron)
-  └─ 15分おきに監視対象の最新ツイートを取得 → SQLiteに保存
-
+  └─ 15分おきに監視対象の最新投稿を取得 → SQLite に保存
 web (Flask)
-  └─ http://<host>:<WEB_PORT> でカテゴリタブ切り替えビューア
+  └─ http://<host>:8501 でビューア
+
+（任意）ig-cron  … Instagram の巡回。既定では常駐しない
 ```
 
-## セットアップ手順
+ディレクトリは「コード」と「データ」で対になっている。
 
-### 1. ファイルを配置
+| | |
+|---|---|
+| `app/` | 画面・共通処理・X の取得 |
+| `data/` | **ハブのDB**（ブックマーク・ミュート・カテゴリ・通知ルール）と X の画像。gitignore |
+| `ig-app/` | Instagram の取得コード（`app/` `dev/` `tools/`） |
+| `ig-data/` | Instagram の取得物。gitignore |
+| `dev/` `tools/` `extension/` `docs/` | 検査・補助ツール・ブラウザ拡張・文書 |
+
+ブックマークやミュートは**出自に関わらず `data/` のDBに入る**（IG の投稿に付けたものも）。
+`ig-data/` は読み取り側で、X-Ray はここへ書かない。
+
+| レイヤー | 技術 |
+|---|---|
+| 取得 | [twscrape](https://github.com/vladkens/twscrape)（HTTP は curl-cffi） |
+| 認証 | クッキー（auth_token + ct0） |
+| 保存 | SQLite（WAL） |
+| 画面 | Flask + Jinja2 + Tailwind CSS v4（ビルド済みを配る） |
+| 置き場 | Docker Compose |
+
+---
+
+## 導入（ゼロから）
+
+### 1. 置く
 
 ```bash
 cd ~
-unzip x-ray.zip
-cd x-ray   # ← 以降のコマンドは必ずここで実行（重要）
+unzip x-ray.zip        # または git clone
+cd x-ray               # ← 以降のコマンドは必ずここで実行
 ```
 
-### 2. ビルド・起動
+### 2. 設定ファイルを作る
+
+```bash
+cp .env.example .env
+```
+
+最初は**何も書き換えなくていい**。全部空のままで X の取得だけが動く。
+ポートを変えたいときだけ `WEB_PORT` を直す。
+
+### 3. ビルドして起動
 
 ```bash
 docker compose build
 docker compose up -d
+docker compose ps        # worker と web が Up なら OK
 ```
 
-初回起動時に自動でDB初期化・監視対象アカウントのシードが入る。
+初回起動で DB が作られる。監視対象は**空の状態**から始まる。
 
-### 3. クッキーを取得して `data/cookies.txt` に記入
-
-X側のbot対策により、パスワードログインは現状ほぼブロックされるため、
-**クッキー認証が実質必須**。7垢分、1アカウントずつ繰り返す。
-
-1. Firefoxの**プライベートウィンドウ**（Ctrl+Shift+P）で `https://x.com` を開く
-2. 捨て垢でログイン
-3. **F12** → **ストレージ** タブ → **Cookie** → `https://x.com`
-4. `auth_token` と `ct0` の値（Value列）をコピー
-5. `data/cookies.txt` に以下の形式で追記（区切りは**タブ**、スペース不可）：
+### 4. 画面を開く
 
 ```
-xconnecter01	auth_token=コピーした値; ct0=コピーした値
-xconnecter02	auth_token=コピーした値; ct0=コピーした値
+http://<サーバーのIP>:8501
 ```
 
-Chromeの場合は F12 → **Application** タブ → **Cookies** → `https://x.com` で同じ値を取得できる。
+まだ何も取れていないので空っぽ。ここから中身を入れていく。
 
-### 4. クッキーを登録
+### 5. クッキーを入れる
+
+取得用の捨て垢ごとに、ブラウザから `auth_token` と `ct0` の2つを取り出す。
+**他の垢のセッションと混ざらないよう、プライベートウィンドウで1垢ずつ**やる。
+
+#### Chrome の場合（拡張機能を使うのが楽）
+
+**[Get cookies.txt LOCALLY](https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc)**
+を入れておくと、開発者ツールを開かずに済む。名前のとおり**外に送らない**
+（オープンソース・[GitHub](https://github.com/kairi003/Get-cookies.txt-LOCALLY)）。
+似た名前の "Get cookies.txt"（作者違い）は過去にマルウェア扱いされた別物なので、
+作者が **kairi003** であることを確かめて入れる。Firefox 版もある。
+
+1. シークレットウィンドウ（Ctrl+Shift+N）で `https://x.com` を開いて捨て垢でログイン
+   （拡張を**シークレットモードで許可**しておく）
+2. 拡張のアイコン → **Export**（Netscape 形式）
+3. 落ちてきたファイルから2つの値を抜く:
+
+```bash
+awk -F'\t' '$6=="auth_token"{a=$7} $6=="ct0"{c=$7} \
+  END{printf "垢の名前\tauth_token=%s; ct0=%s\n", a, c}' x.com_cookies.txt
+```
+
+出てきた1行がそのまま貼り付ける形になっている（`垢の名前` だけ直す）。
+**用が済んだらダウンロードしたファイルは消す。** 中身はパスワードと同じ。
+
+拡張を入れたくないときは、下の手順でも同じものが取れる:
+
+1. **F12** → **Application** → **Storage** → **Cookies** → `https://x.com`
+2. `auth_token` と `ct0` の **Value** 列をコピー
+
+#### Firefox の場合
+
+1. **プライベートウィンドウ**（Ctrl+Shift+P）で `https://x.com` を開いて捨て垢でログイン
+2. **F12** → **ストレージ** → **Cookie** → `https://x.com`
+3. `auth_token` と `ct0` の **値** 列をコピー
+
+[Get cookies.txt LOCALLY は Firefox 版](https://addons.mozilla.org/firefox/addon/get-cookies-txt-locally/)
+もあるので、上の Chrome と同じやり方でもいい。
+
+#### 貼る
+
+**管理**の画面（`/manage`）の「クッキー更新」に、1行1アカウントで貼る。
+**区切りはタブ**（スペース不可）。
+
+```
+取得用の垢1	auth_token=コピーした値; ct0=コピーした値
+取得用の垢2	auth_token=コピーした値; ct0=コピーした値
+```
+
+貼ったら、取得側に登録する。**ここだけはコマンド**：
 
 ```bash
 docker exec -it x-ray-worker python scraper.py add-cookies
 ```
 
-`[+] 7/7 件のアカウントをクッキー認証で登録しました` と出ればOK。
+`[+] n/n 件のアカウントをクッキー認証で登録しました` と出れば OK。
 
-### 5. 初回スクレイプを手動実行
+> 垢ごとにブラウザを開いて半自動でクッキーを取り直す道具もある
+> → [docs/operations.md](docs/operations.md)
+
+### 6. 監視対象を足す
+
+**管理**の画面（`/manage`）から追加する。アカウント名（@なし）だけで足りる。
+カテゴリは任意で、後から変えられる。
+
+### 7. 初回の取得を手で流す
 
 ```bash
 docker exec -it x-ray-worker python scraper.py
 ```
 
-`[*] 全件取得完了` まで待つ（数分かかる）。以後は15分おきにcronで自動実行される。
+`[*] 全件取得完了` まで待つ（アカウント数しだいで数分）。
+以後は15分おきに自動で回る。
 
-### 6. ブラウザで確認
+### 8. 動いていることを確認
 
-```
-http://<サーバーのIP>:<WEB_PORT>   # WEB_PORT の既定は 8501
-```
+画面の **Status**（状態）を開く。
+「正常稼働中」と直近の成功件数が出ていれば導入完了。
 
-投稿一覧が表示されて、カテゴリタブが切り替えられればセットアップ完了。
+---
 
-## 多重起動の防止
+## 画面
 
-cron のスクレイプは `flock -n` で保護している。前回の実行がまだ終わっていなければ
-その回はスキップされる。
+| | |
+|---|---|
+| **Home**（Timeline） | 投稿の一覧。カテゴリのタブで絞る。下までスクロールで続きを読む |
+| **Gallery** | 画像だけを Pinterest 風に並べる。「動画」タブで落とし済みの動画を見る・消す |
+| **Bookmarks** | 手で残したもの |
+| **Search** | 本文・ブックマークの検索 |
+| **Mutes** | 表示を抑えたい語・アカウント |
+| **Storage** | 画像の使用量、さかのぼり取得、キャッシュ削除 |
+| **Status** | 稼働状態・取得ログ・通知の履歴。**困ったらここ** |
+| **Manage** | 監視対象、カテゴリ、クッキー、通知ルール |
 
-これが無いと、1回の実行が詰まったときに15分ごとにプロセスが積み上がり、
-SQLite が `database is locked` で全滅する（実際に35重起動まで積んだことがある）。
+狭い画面ではヘッダーの稼働バーを出さず、異常のときだけ Status に赤い丸が付く。
 
-所要時間の目安は 87アカウントで約5分半。15分間隔には収まっている。
-増やす場合は `docker compose exec worker python -c "
-import subprocess, time; t=time.time(); subprocess.run(['python','scraper.py']);
-print(time.time()-t)"` で測っておくとよい。
-
-### database is locked が出たら
-
-まず所有者を疑う。`docker compose run` を使うと root でファイルが作られることがあり、
-以降 worker が書けなくなる。
-
-```bash
-ls -la data/*.db*                              # 所有者を確認
-sudo chown $(id -u):$(id -g) data/*.db*        # ずれていたら直す
-docker compose restart worker
-```
-
-スクレイプ開始時に書き込み可否を検査しているので、権限がずれていれば
-`database is locked` ではなく明示的なメッセージで停止する。
-
-コンテナ内の実行中プロセスは以下で確認できる（`ps` は入っていない）。
+## よく使うコマンド
 
 ```bash
-docker compose exec worker sh -c 'ls /proc/[0-9]*/cmdline | while read f; do tr "\0" " " < $f; echo; done | grep scraper'
+docker compose up -d              # 起動
+docker compose logs -f worker     # 取得の様子を見る
+docker compose restart web        # 画面だけ入れ替え
+
+docker exec -it x-ray-worker python scraper.py              # 手で1周
+docker exec -it x-ray-worker python scraper.py add-cookies  # クッキーを登録
+docker exec -it x-ray-worker python scraper.py reactivate   # 止まった垢を戻す
+docker exec -it x-ray-worker python scraper.py check-egress # 出口IPの確認
 ```
 
-## 運用Tips
+更新するとき（zip を展開 or `git pull` したあと）:
 
-- **ログ確認**: `docker exec -it x-ray-worker tail -f /var/log/scraper.log`
-- **状態確認画面**: `http://<host>:<WEB_PORT>/status` でアカウントごとの最終取得時刻・エラー履歴が見れる
-- **再ログインが必要になったら**: `docker exec -it x-ray-worker python scraper.py relogin`
-- **監視対象を増やしたい・編集したい**:
+```bash
+docker compose build web worker
+docker compose up -d web worker
+```
 
-  **方法A: Web UI（推奨）** — `http://<host>:<WEB_PORT>/manage` の管理ページから
-  アカウントの追加・削除ができる。追加は即DBに反映され、`data/accounts.json` にも保存される。
+DB の作り替えが要る版では、その都度リリース時に書く。
+迷ったら `cp data/data.db data/data.db.bak-$(date +%F)` を先に取る。
 
-  **方法B: accounts.json を直接編集** — `data/accounts.json` を編集して `docker compose restart worker`。
-  ```json
-  {
-    "categories": ["art", "gadget", "..."],
-    "accounts": [
-      {"screen_name": "example_user", "display_name": "表示名", "categories": ["art"]}
-    ]
-  }
-  ```
+## 困ったとき
 
-  - `screen_name`: Xのユーザー名（`@`は付けない）
-  - `display_name`: 画面に表示される名前（日本語OK）
-  - `categories`: タブ分類用カテゴリ。新カテゴリを使う場合は `categories` 配列にも追記する
+| 症状 | まず見る |
+|---|---|
+| 投稿が増えない | Status の「直近1h」。垢が死んでいれば `relogin` / `reactivate` |
+| 「Xに凍結された垢が…」 | X にログインして解除 → `reactivate`。放っておくと24時間ごとに試し直す |
+| 「取得が止まっています」 | worker のログ。クッキー切れが大半 |
+| `database is locked` | [docs/operations.md](docs/operations.md) |
+| 画像が出ない | Storage の使用量。キャッシュを消しすぎていないか |
+| 通知が来すぎる | Status の「当たったワード」。短い語（「です」等）が全部に当たっている |
 
-  監視対象マスタは `data/accounts.json` で一元管理される（`seed_accounts.py` の `ACCOUNTS_FALLBACK`
-  は accounts.json が存在しない場合の初期データとしてのみ使用される）。
+## 設定
 
-- **クッキー更新**: `http://<host>:<WEB_PORT>/manage` の管理ページからブラウザで貼り付けて更新できる。
-  更新後、サーバーで `docker exec -it x-ray-worker python scraper.py add-cookies` を実行して反映。
+`.env` に書く。全部に既定値があるので、要るものだけ書けばいい。
+一覧と意味は `.env.example` に全部コメントで書いてある。
 
-- **取得間隔を変えたい**: `Dockerfile.worker` の cron 設定（デフォルト `*/15 * * * *` = 15分おき）を編集してrebuild。
-  垢数に余裕があるので10分程度まで縮められるが、5分以下はbot検知リスクが上がる。
+| よく触るもの | 既定 | |
+|---|---|---|
+| `WEB_PORT` | 8501 | 公開ポート |
+| `TWEETS_PER_USER` | 10 | 1周で1垢あたり取る件数 |
+| `PERSIST_CATEGORIES` | （空） | 永続保存するカテゴリ。ここ以外はキャッシュ扱いで自動削除 |
+| `CACHE_RETENTION_DAYS` | 30 | キャッシュを消すまでの日数 |
+| `VIDEO_CACHE_MAX_GB` | 5 | 動画の置き場の上限。超えたら見ていない古い順に消える |
+| `SCRAPE_STALE_HOURS` | 3 | 何時間取れていなければ警告を出すか |
+
+## 任意の機能
+
+| | |
+|---|---|
+| [Instagram](docs/instagram.md) | IG の取得と、同じ画面での表示 |
+| [Threads](docs/threads.md) | **テスト中（v80-b1）**。手動での取得だけ。画面には出ない |
+| [n8n への通知](docs/notify.md) | ワードに当たったら Discord などへ |
+| [Tumblr への投稿](docs/tumblr.md) | 見ている投稿をそのまま流す |
+| [出口の分離](docs/operations.md) | 取得だけ専用回線から出す |
+
+## 開発
+
+```bash
+python3 dev/run_all.py      # 検査を全部走らせる（これが通らないものは出さない）
+npm i && npm run css        # 見た目を直したとき。生成物はコミットする
+```
+
+**サーバ側では CSS をビルドしない**（Node を置かない）。
+詳しくは [docs/development.md](docs/development.md)。
+
+## 秘密情報
+
+- `.env` / `data/` / `ig-data/` / `tools/profiles/` は**コミットしない**
+- `data/cookies.txt`、`data/tumblr_accounts.json` は**実質パスワード**。バックアップも取らない
+- 実IP・ホスト名は `.env` と手元メモにだけ書く。公開ファイルには置かない
+
+詳しくは [docs/security.md](docs/security.md)。
+
+## ドキュメント
+
+| | |
+|---|---|
+| [docs/operations.md](docs/operations.md) | 運用・トラブル対応・画像メンテ・クッキー収集 |
+| [docs/instagram.md](docs/instagram.md) | Instagram |
+| [docs/threads.md](docs/threads.md) | Threads（テスト中） |
+| [docs/notify.md](docs/notify.md) | n8n 通知 |
+| [docs/tumblr.md](docs/tumblr.md) | Tumblr 投稿 |
+| [docs/development.md](docs/development.md) | 検査・ファイル構成・スキーマ |
+| [docs/design-notes.md](docs/design-notes.md) | 設計メモ（なぜこうなっているか） |
+| [docs/security.md](docs/security.md) | 秘密情報の扱い |
+| [docs/retire-ig-ray.md](docs/retire-ig-ray.md) | IG-Ray を畳んだときの手順（記録） |
 
 ## 注意点
 
-- twscrapeはXの内部APIを利用するスクレイピングのため、X側の仕様変更で突然動かなくなる可能性あり
-- アカウントが弾かれた場合は`accounts.txt`に追加で捨て垢を足すか、`relogin`を試す
-- 取得失敗は`/status`画面のログで確認できる
-
-## 検証用スクリプト（dev/）
-
-コンテナには含まれない（`Dockerfile.*` は `app/` のみ COPY する）開発用ツール。
-
-```bash
-cd dev
-export DB_PATH=/tmp/xtest/data.db IMAGES_DIR=/tmp/xtest/images CACHE_DIR=/tmp/xtest/cache
-export TWITTER_COOKIES_FILE=/tmp/xtest/cookies.txt ACCOUNTS_JSON_PATH=/tmp/xtest/accounts.json
-export PERSIST_CATEGORIES="art,gadget" CACHE_RETENTION_DAYS=30
-
-python seed_dummy.py    # 引用RT/画像/動画/自己リプ/ブックマーク入りのダミーDBを作成
-python route_check.py   # 全ルートを叩いてステータス＋引用カードの描画を確認
-```
-
-`requirements-web.txt`（flask + waitress のみ）だけを入れた venv で実行すると、
-web が twscrape 非依存であることも同時に検証できる。
-
-## クッキー収集ツール（tools/）
-
-`F12 → ストレージ → コピー → タブ区切りで貼る` の手作業を置き換える。
-ブラウザが必要なのでコンテナには入らない（Dockerfile は `app/` のみ COPY）。
-GUI のあるマシンで動かすことを想定。
-
-### 準備
-
-```bash
-cd tools
-pip install -r requirements-harvester.txt
-playwright install chromium
-cp accounts.example.txt accounts.txt && vi accounts.txt          # 1行1ユーザー名（cookies.txt のユーザー名と一致させる）
-```
-
-### 使い方
-
-```bash
-# 初回。垢ごとにブラウザが開くので手でログインする
-python cookie_harvester.py --out ../data/cookies.txt
-
-# 2周目以降。プロファイルが生きているので無操作で取り直せる
-python cookie_harvester.py --refresh --out ../data/cookies.txt
-
-# 別マシンから <host> の web に直接反映
-python cookie_harvester.py --refresh --push http://<host>:<WEB_PORT>
-
-# 書き込まずに状態だけ見る（期限切れ検知）
-python cookie_harvester.py --check
-
-# 切れた垢だけ入れ直す
-python cookie_harvester.py --only xconnecter03
-```
-
-ログイン操作は人間がやる（パスワードはスクリプトに渡さない）。
-垢ごとに `tools/profiles/<username>/` へセッションが永続化されるため、
-2回目以降はログイン画面が出ない。
-
-### 挙動のポイント
-
-- 一部の垢だけ取得できた場合、残りは**前回の cookies.txt の値を維持**する。
-  生きているセッションを巻き込んで消さないため。前回値が無い場合は中止（`--force` で強行）
-- `--out` 指定時は上書き前に `.bak` を作り、パーミッションを 600 にする
-- `tools/profiles/` はログインセッションの実体。`.gitignore` 済み。バックアップにも含めないこと
-- 終了コード: `0` 全垢OK / `1` 要ログインあり・POST失敗 / `2` アカウント0件 / `3` playwright 未導入
-
-## Firefox 拡張（extension/）
-
-Firefox の **コンテナ（Multi-Account Containers）** ごとに X のクッキーを集めて、
-ボタン1発で `/api/cookies/update` に送る。7垢を1ウィンドウにログインしたまま維持できるので、
-プロファイルを切り替えて回る必要がない。
-
-`auth_token` は **HttpOnly** なので `document.cookie` やブックマークレットからは読めない。
-拡張の `browser.cookies` API 経由でのみ取得できる。
-
-### 導入
-
-1. Firefox に Multi-Account Containers を入れ、垢ごとにコンテナを作る
-   （コンテナ名を X のユーザー名と同じにしておくと設定が楽）
-2. 各コンテナで x.com にログインしておく
-3. 拡張を読み込む
-   - お試し: `about:debugging#/runtime/this-firefox` →「一時的なアドオンを読み込む」→ `extension/manifest.json`
-     （**再起動で消える**）
-   - 恒久: AMO で unlisted 署名を取って `.xpi` をインストール。
-     または Developer Edition / ESR で `xpinstall.signatures.required=false`
-4. 拡張の設定を開き、サーバーURL（例 `http://<サーバー>:<WEB_PORT>`）と
-   コンテナ→ユーザー名の対応を設定する。「コンテナ名をそのまま垢名にする」で一括入力できる
-
-### 使い方
-
-ツールバーのアイコンを押すと、コンテナごとの状態（OK / 要ログイン）と
-`auth_token` の残り日数が一覧で出る。
-
-- **送信** — `merge=1` で POST。取得できなかった垢の行はサーバー側で維持される
-- **コピー** — cookies.txt 形式でクリップボードへ（手で貼りたい時用）
-- **再取得** — 読み直し
-
-トークンは拡張のストレージに保存しない。欠落検知のためにユーザー名だけ記録する。
-
-## /api/cookies/update の merge
-
-`merge=1` を付けて POST すると、送った行だけをユーザー名単位で上書きし、
-送らなかった垢の行はそのまま残す。一部の垢しか取得できなかった時に、
-生きているセッションを巻き込んで消さないため。
-
-レスポンス: `{ok, count(合計), updated(今回更新), kept(維持), merged, previous}`
-
-`merge` 無しは従来どおり全置き換え。`manage` 画面のフォームにはチェックボックスがあり、
-既定は merge（貼った垢だけ更新）。外すと全置き換えになり、確認ダイアログが出る。
-
-## twscrape のバージョン
-
-現在は **0.21.0 以上**を要求している。
-
-0.21.0 の破壊的変更のうち、X-Ray に効くのは2つ。
-
-**1. `[curl]` extra が廃止**
-curl-cffi が必須依存になった。`twscrape[curl]` と書いても
-`does not provide the extra 'curl'` の警告が出るだけで入るが、紛らわしいので外した。
-httpx に戻したい場合は環境変数 `TWS_HTTP_BACKEND=httpx`。
-
-**2. 失敗が例外で飛ぶようになった**
-以前は取得失敗・パース失敗で `None` を返したり黙って反復を終えたりしていたが、
-0.21.0 からは `XClIdParseError` / `UserParseError` / `NoAccountError` 等の
-専用例外が送出される。`None` や空リストは「Xにデータが無い」を意味するようになった。
-
-`scraper.py` の取得ループは監視対象1件ずつ `try/except Exception` で囲んであるので、
-**1件の失敗が全体を巻き込むことはない**（失敗した分は `scrape_log` に error として残る）。
-ログには例外の型名も残すようにしてある。旧版は Cloudflare に弾かれても
-`user not found` としか出ず、2026-08の全停止で原因を誤認する一因になった。
-
-### 取得件数が少し減ることについて
-
-0.21.0 では「引用ツイートがタイムラインの単独項目として現れない」「ページをまたいだ
-重複が二重に yield されない」という修正が入った。どちらも旧版が余計に返していた分なので、
-**1アカウントあたりの取得件数が以前より減るのは正常**。新規保存件数には影響しない。
-
-### 過去の経緯
-
-issue #320（`Couldn't get XClientTxId indices script` / `XClIdGen` エラー）は
-**0.19.2 で修正済み**。フォーク指定は不要になったので
-`Dockerfile.worker` から `git` も外した。
-
-手元の `requirements.txt` がまだ `git+https://github.com/jonsuh/twscrape.git@...` を
-指している場合は、この版で上書きしてから worker を再ビルドすること:
-
-```bash
-docker compose build worker --no-cache
-docker compose up -d worker
-docker exec -it x-ray-worker python scraper.py add-cookies
-```
-
-## 画像削除
-
-投稿の画像にホバーすると出る 🗑 ボタン、またはギャラリーの各画像から削除できる。
-**サーバー上の実ファイルも消える。復元不可。**
-
-削除すると:
-
-- 実ファイル（`/data/images` と `/data/cache`）を削除
-- `deleted_media` テーブルに墓標を残す
-- `tweets` / `bookmarks` の `local_media_json` の該当箇所を `None` にする
-- 元の投稿には「画像N枚を削除しました」と表示される
-- ギャラリーからも消える
-- **次回スクレイプで再ダウンロードされない**（墓標が残る限り永久に）
-
-### 設計上の注意
-
-- 墓標のキーは **画像のリモートURL**。これによりブックマーク側、同じ画像を含む
-  別の投稿、再スクレイプのすべてに一括で効く。
-  `local_media_json` を `None` にするだけでは表示がリモートURLへフォールバックして
-  画像が戻ってしまうため、墓標が必須
-- dedupe でハードリンク共有されているファイルは、**他からの参照が残っている間は
-  実ファイルを消さない**（`still_referenced` で返る）。最後の参照が消えた時に削除される
-- API: `POST /api/media/delete` に `tweet_id` + `index`（1枚）または
-  `tweet_id` + `all=1`（投稿の画像全部）
-
-## スクレイピング出口の分離（任意）
-
-IPレピュテーションが落ちた時にメイン回線を巻き込まないよう、スクレイピングの出口を
-別回線やVPNに逃がせる。使わない場合は `PROXY_URL` を空にしておけば素通しになる。
-
-`.env` に設定する。
-
-```
-PROXY_URL=http://<プロキシのアドレス>:<ポート>
-EXPECTED_EGRESS_IP=<想定する出口のグローバルIP>
-```
-
-worker にのみproxy環境変数が渡る（web はスクレイピングしないため不要）。
-大文字・小文字の両方と、twscrape専用の `TWS_PROXY` を設定している。
-
-### 出口の確認
-
-```bash
-docker compose exec worker curl -s https://ifconfig.me     # 想定IPが返ればOK
-docker compose exec worker python scraper.py check-egress  # 想定IPと自動照合
-```
-
-`EXPECTED_EGRESS_IP` を設定していると、**スクレイプ開始前に自動で出口を照合する**。
-設定漏れで気づかずメイン回線から出続けるのを防ぐため。無効化するには空にする。
-
-想定と違ったときは、proxyを外した出口IPと比べて切り分ける。
-
-| 状況 | 判定 | 動作 |
-|---|---|---|
-| proxy経由と直接の出口が**違う** | proxyは効いている。回線側のIPが変わっただけ | **続行**し、警告を記録 |
-| proxy経由と直接の出口が**同じ** | proxyを迂回している（分離が崩れた） | **中止** |
-| proxy環境変数が未設定 | 分離されていない | **中止** |
-| 直接の出口IPが取れない | 判定できない | 安全側に倒して**中止** |
-
-住宅向け回線はグローバルIPが変わることがあり、そこで毎回中止すると
-**取得が死んだことに誰も気づけない**（実際に12日間止まった）。そのため、
-分離が効いていることが確認できたときは続行し、警告だけ残す。
-
-警告・中止はどちらも `scrape_log` に記録され、トップ画面のバナーと `/status` に出る。
-`.env` を直したあとバナーを消すには:
-
-```bash
-docker compose exec worker python scraper.py clear-egress-log
-```
-
-### 注意点
-
-- ホストがIPv6グローバルを持つ場合、proxy環境変数を設定していないコンテナはIPv6で
-  メイン回線から出る。**設定漏れが分離の抜け穴になる**ので、プロキシ側でIPv6を
-  無効化しておくとよい
-- curl-cffi（twscrape）も urllib（画像DL）も標準のproxy環境変数を尊重することは実測済み
-  （大文字・小文字の両方、`NO_PROXY` の除外も動作確認）
-- 出口のグローバルIPが変わったら `.env` の `EXPECTED_EGRESS_IP` を更新する
-
-## IG取得（ig/ 配下）
-
-IG-Ray の取得系を `ig/` に取り込んである。**リポジトリと compose は1つ、
-ただしイメージは分ける**（instaloader は Python 3.12 固定で、twscrape とは
-依存の系統が違う。同居させると片方の更新でもう片方が壊れる）。
-
-詳細は `ig/README.md`。設定は `.env` の `IG_RAY_*`。
-
-```bash
-# profile 付きのサービスは素の build ではビルドされない
-docker compose --profile ig-cron --profile ig-tools --profile ig-backfill build
-docker compose run --rm ig-ipcheck        # 出口IPの確認
-docker compose --profile ig-cron up -d    # 巡回を有効化
-```
-
-### IG側の異常もトップに出す
-
-取得を取り込むと、**IG側の異常がどこにも表示されない**状態になる。
-IG-Ray で24日、X-Ray で12日、どちらも「止まっているのに画面が正常」で
-気づけなかったので、出口・ログイン・無音の3つをトップに出す。
-
-- 出口の異常（`__egress__`）
-- ログイン失敗（`__login__`）
-- 無音（`IG_RAY_INTERVAL` × `IG_RAY_STALE_INTERVALS` を超えて成功が無い）
-
-`backfill_done` は成功扱い（IG-Ray でこれを失敗と数えて赤字の誤報を出した）。
-擬似アカウントの行は「取れた」と数えない。
-
-## 取得が黙って止まったことに気づく
-
-出口IPの判定で **12日間**、取得が1件も走っていなかったことがある。
-そのとき入れたのは「出口の異常を `scrape_log` に残す」で、
-**原因を1つ塞いだだけ**だった。想定していない死に方は必ず残る。
-
-そこで**原因に依存しない見張り**を別に置いている。
-最後に取得できた時刻だけを見て、`SCRAPE_STALE_HOURS`（既定3時間）を
-超えていたらトップに赤いバナーを出す。15分巡回なので12回ぶん空いた計算。
-`0` で無効。
-
-**止まっているときは「✓ 正常稼働中」を出さない。** 止まっているのに緑が
-出続けるのが、気づけなかった原因そのものだった。
-
-### 成功ログが刈られていても気づく
-
-`scrape_log` は `SCRAPE_LOG_RETENTION_DAYS`（既定7日）で刈られる。
-素直に「最後の成功ログ」だけを見ると、**7日以上止まったときに
-成功ログごと消えて「何も無い＝正常」に見える**。一番警告が要る場面で黙る。
-
-そのため成功ログが1件も無いときは、保存済みツイートの `fetched_at` で
-代用する。この経路で判定したときはバナーに
-「実行ログが残っていないほど長く止まっています」と添える。
-
-IG-Ray 側も同じ見張りを持っているが（向こうは24日気づかなかった）、
-この刈られたときの代用は X-Ray 側で足したもの。
-
-## IG-Ray のアーカイブを取り込む（任意）
-
-[IG-Ray](https://github.com/suzushiro/ig-ray) で集めた Instagram のアーカイブを、
-X-Ray のタイムラインとギャラリーに**混ぜて表示**できる。
-
-**取得は持ち込まない。** instaloader・cron・backfill は ig-ray 側に残したままで、
-X-Ray からは**読むだけ**。IGの投稿にはブックマーク・画像削除のボタンを出さない
-（X-Rayの書き込み経路はXのテーブルを前提にしているため）。
-
-**Tumblr への投稿だけは IG のカードからもできる。** ig-ray のDBには
-一切書かず、読んだ実ファイルを送るだけなので読み取り専用の前提を崩さない。
-キャプションの記憶は **X-Ray 側のテーブル**に `ig:<ユーザー名>` のキーで持つ。
-ig-ray 側（4.20 以降）に既に覚えてあるぶんは、X-Ray 側に無いときだけ
-読み取りで引き継ぐ。
-
-### メディアのパスの読み替え
-
-**ig-ray は `local_path` を自分のコンテナ基準の絶対パスで記録している**
-（既定 `/data/cache/...`）。X-Ray は同じディレクトリを別の場所にマウント
-しているので、素直に相対パスを取ると `../../data/cache/...` になって外れる。
-外れると画像がリモートの Instagram URL にフォールバックし、**URLが失効した
-古い投稿は表示できなくなる**（v42〜v46 で実際にそうなっていた）。
-
-`ig_bridge.cache_rel()` が、書いた側の root 名に依存せず
-キャッシュ root 以降だけを取り出す。`dev/ig_check.py` のフィクスチャは
-**本番と同じ `/data/cache/...` 表記**で作ってあり、実パスで作ると
-この読み替えを検証しないまま通ってしまう。
-
-### 設定
-
-`.env` に3つ。ig-ray を同じホストで動かしている前提。
-
-```
-IG_RAY_DATA_DIR=/home/youruser/ig-ray/data
-IG_DB_PATH=/ig-data/ig_ray.db
-IG_CACHE_DIR=/ig-data/cache
-```
-
-`IG_RAY_DATA_DIR` はホスト側のパス、残り2つは**コンテナ内から見たパス**
-（`/ig-data` にマウントされる）。
-
-**DBのファイル名は自動で探す。** ig-ray は v4.1 で `ig_ray.db` に改名したが、
-既存DBは作り直さず旧 `insta_ray.db` を使い続ける仕様なので、長く運用している
-環境では実体が旧名のままになる。`ig_ray.db` → `insta_ray.db` の順に探すので、
-`IG_DB_PATH` は空のままでもマウント先から見つかる。
-見つからないときはナビの ⚠ にカーソルを乗せると理由が出る。
-
-統合を無効にするには `IG_RAY_DATA_DIR` を空にする。
-
-```bash
-docker compose build web && docker compose up -d web
-```
-
-### 読み取り専用マウントにしてはいけない
-
-compose のマウントに `:ro` を付けたくなるが、**付けると壊れる。**
-
-SQLite の WAL モードは読むだけでも `-shm`（共有メモリ索引）を必要とする。
-ig-ray が `-wal` を残したまま落ちて `-shm` が消えている状態だと、
-読み取り専用では -shm を作れず **DBを開くことすらできず、X-Rayの
-タイムラインごと落ちる**。`immutable=1` を付ければ開けるが、これは
-「このファイルは一生変化しない」と SQLite に嘘をつく指定で、ig-ray が
-動き出すと古い値や壊れた読みを返しうる。
-
-そこで**書き込み可でマウントし、`PRAGMA query_only = 1` で守る**。
-`app/ig_bridge.py` が ATTACH の直後にこれを立てるので、書き込みは
-`attempt to write a readonly database` で確実に弾かれる。
-マウント権限ではなく SQLite 側で担保する形。
-`dev/ig_check.py` の [8] がこの状況を実際に作って読めることを固定している。
-
-### 対応している画面
-
-| 画面 | IG |
-|---|---|
-| タイムライン / ギャラリー | 混ぜて表示。プルダウンで出自を切り替え |
-| ユーザーページ | `/user/ig:<ユーザー名>` |
-| 検索 | 本文（caption）を LIKE で引いて混ぜる。X 側は FTS |
-| ストレージ | 件数と容量を**別枠**で表示（X-Rayの合計には含めない） |
-| Tumblr投稿 | できる |
-| ブックマーク | できる。画像の実体を X-Ray の永続領域へコピーする |
-| ミュート | できる。`/ig-mutes`。**IG-Ray と設定を共有**（向こうの画面にも出る） |
-| 画像削除 | **できない**（実体は IG-Ray の持ち物。削除は向こうで） |
-
-### ブックマークは実体をコピーする
-
-IG のキャッシュは IG-Ray の保持期間で消える。参照だけ持つと
-「ブックマークしたのに画像が消える」になるので、ブックマーク時に
-**実体を X-Ray の永続領域（`/data/images/ig_<shortcode>_<n>.<ext>`）へコピー**する。
-X 側がキャッシュから永続へ昇格させているのと同じ考え方で、コピー先は
-X-Ray の持ち物なので読み取り専用の前提は崩れない。
-
-元が IG-Ray 側から消えても、ブックマークしてあれば Tumblr へ投稿できる。
-
-### ミュートだけは IG-Ray のDBに書く
-
-ミュートは `accounts.is_muted` を直接更新する。**IG-Ray 本体と同じ列**なので
-向こうの `/mutes` とも揃う。書き込みは読み取りとは別の接続で行い、
-**読み取り側は `query_only` のまま**にしてある（表示経路のバグが
-IG-Ray のデータを壊さないようにするため）。
-
-### 表示の決まり
-
-- **監視対象（`accounts.is_target = 1`）以外とミュートは出さない。** ig-ray 本体と
-  同じ規則。共同投稿では `owner_username` が相手側になるので、絞らないと
-  登録していないアカウントの投稿が並ぶ
-- `is_target` 列が無い古いDBのときは**絞り込みをしない**。空集合と
-  「列が無い」を混同すると投稿が全部消えて障害に見える
-- カテゴリのタブとバッジはXとIGの合算。表示されているのに数に入っていないと
-  食い違って見えるため
-- IGのカードには出自バッジ（IG）が付き、リンクは「Instagramで見る →」になる
-
-### 出自の切り替え
-
-ナビの「🏠 ホーム」の隣にプルダウンが出る（すべて / X / Instagram）。
-TLとギャラリーにだけ表示し、IG未設定なら出さない。
-`option` の `value` が遷移先URLそのもので、JSは `location.href` を入れるだけ。
-URLの組み立てをテンプレとJSに分けると、片方だけ直して壊す事故が起きるため。
-
-**混ぜるだけでは足りない。** IGの取得が止まっていると、IGの最新投稿より
-新しいXの投稿が全部手前に来る。Xが1日500件増えるなら52日ぶんで
-26,000件＝260ページ先になり、事実上見えない。
-切り替えで「IGだけ」に飛べるようにしてある。
-
-カテゴリのタブと件数バッジも選択中の出自に追従する
-（Xだけ表示しているのにIG込みの件数が出ると食い違って見えるため）。
-`ig-ray` のDBを読めていないときは切り替えの横に警告が出る。
-
-### 時刻の正規化
-
-XとIGで `created_at` のオフセットが揃っていない（`+09:00` と `+00:00` が
-混在しうる）。**素の文字列比較で並べると時系列が狂い、片方が上に固まる。**
-`strftime('%Y-%m-%dT%H:%M:%S', created_at)` でUTCに畳んでから並べている。
-
-このぶん並べ替えにインデックスが効かない。X 20万件 ＋ IG 3万件で
-1ページ 100件の取得が約 180ms（正規化なしなら約 110ms）。個人用途なら
-許容できる差として正確さを採った。
-
-### ig-ray が無い・壊れていても動く
-
-ig-ray は別リポジトリとして進化し続けるので、**向こうの都合でこちらが
-落ちないこと**を優先している。DBが無い・開けない・スキーマが変わった、
-いずれの場合もIGが出なくなるだけでX-Ray本体は動く。
-混合クエリが失敗したらX単独にフォールバックする。
-
-## Tumblr投稿（API直接 / 推奨）
-
-`.env` に Tumblr のアプリキーを設定すると、確認画面から**そのまま投稿できる**。
-画像はローカルファイルを直接アップロードするので、**外部公開（トンネル）は不要**。
-複数アカウント（メイン/サブ）の切り替えと、下書き保存の切り替えができる。
-
-### セットアップ
-
-1. https://www.tumblr.com/oauth/apps でアプリを登録する
-   - コールバックURL と OAuth2リダイレクトURL は `http://localhost:8765/callback`
-   - 発行された Consumer Key / Secret を `.env` に入れる
-
-```
-TUMBLR_CONSUMER_KEY=xxxx
-TUMBLR_CONSUMER_SECRET=yyyy
-```
-
-2. アカウントごとに認可する（1回だけ。OAuth1のトークンは失効しない）
-
-```bash
-cd tools
-pip install -r requirements-tumblr.txt
-export TUMBLR_CONSUMER_KEY=xxxx TUMBLR_CONSUMER_SECRET=yyyy
-
-python tumblr_auth.py --label main --out ../data/tumblr_accounts.json
-python tumblr_auth.py --label sub  --out ../data/tumblr_accounts.json   # 別アカウントでログインして許可
-
-python tumblr_auth.py --list --out ../data/tumblr_accounts.json         # 確認
-```
-
-ブラウザが開くので、そのラベルで使いたいアカウントでログインして許可する。
-別々のTumblrアカウントでも、ラベルを分ければ両方登録できる。
-
-3. `docker compose up -d web`
-
-`data/tumblr_accounts.json` には**アクセストークンが入る**。gitignore 済み。
-バックアップにも含めないこと。
-
-### 使い方
-
-投稿カードの `t` ボタン → 確認画面で画像・投稿先・キャプション・タグを決めて「投稿する」。
-トップ・検索・アカウント別ページに加えて、**ブックマーク一覧からも投稿できる**
-（元ツイートが `tweets` から消えていても、ブックマークに残っていれば投稿できる）。
-
-- **画像は複数選べる。** 既定で全選択。サムネのクリックで個別に外せる。
-  バッジの数字はTumblrに添付される順序（選んだ順）
-- 「全解除 / 全選択」でまとめて切り替えられる
-- **一定枚数以上を選ぶと自動的に下書きになる**（既定3枚、`TUMBLR_DRAFT_THRESHOLD` で変更）。
-  枚数の多い投稿を一旦人の目に通すための安全弁。チェックを手で操作すれば
-  以降その投稿では自動判定しない
-- 「下書きとして投稿する」がONだとボタンは「下書きに保存」に変わる
-出典はXの元投稿になる。
-
-センシティブな画像をサブに投げてメインからリブログする運用なら、
-投稿先で `sub` を選んで投稿し、リブログはTumblr側で行う。
-
-### タグの変換
-
-カテゴリ名がそのままタグになるが、内部名をそのまま使いたくないものは
-`.env` の `TUMBLR_TAG_MAP` で置き換えられる（既定は `{"ギャル":"girl"}`）。
-
-```
-TUMBLR_TAG_MAP={"ギャル":"girl","R18":"nsfw","news":""}
-```
-
-空文字を指定するとそのカテゴリはタグにしない。確認画面で手直しもできる。
-
-### キャプションとタグを投稿主ごとに覚える
-
-同じ人の投稿を上げるたびに同じ編集をやり直さずに済むよう、**投稿が成功したときの
-キャプションとタグを、Xの投稿主ごとに覚えておく**（`tumblr_presets` テーブル）。
-次に同じ投稿主の投稿でtボタンを押すと、既定値（ハンドル名＋カテゴリ）ではなく
-前回の内容が入った状態で開く。
-
-- キーは**Xの投稿主**。Tumblrのメイン／サブは問わず共通
-- 覚えるのは**キャプション本文だけ**。投稿時に付く元ポストへのリンクは
-  投稿ごとに違うので保存せず、毎回その投稿のURLから付け直す
-- 投稿が**失敗したときは覚えない**（次回それが出てくると紛らわしいため）
-- キャプション欄の「既定に戻す」で、覚えている内容を捨てて
-  ハンドル名＋カテゴリに戻せる
-- 覚えた内容はページを開いた時点でまとめて読み込む。tボタンを押してから
-  取りに行くと、モーダルが開いたあとに値が書き換わって入力と競合する
-
-ブックマークにしか残っていない投稿でも、`bookmarks.screen_name` から
-同じように投稿主を引く。
-
-### 注意
-
-- レート制限は1日250投稿・250画像アップロード。手動投稿では当たらない
-- `TUMBLR_CONSUMER_KEY` が未設定なら投稿機能は無効になり、
-  下記の共有リンク方式（トンネル経由）にフォールバックする
-
-## Tumblr共有（トンネル方式 / 旧方式）
-
-**投稿UIはAPI方式に固定したので、通常この方式は使わない。**
-`/share` 系のエンドポイントは単一投稿のOGPプレビュー用途として残してあるが、
-投稿ボタンからは呼ばれない（`TUMBLR_CONSUMER_KEY` 未設定だとボタン自体が出ない）。
-
-Tumblrのシェアツールは複数枚の自動添付をやめており、API方式なら
-外部公開なしで複数枚を送れるため、こちらに一本化した。
-cloudflared / トンネルはTumblr投稿のためには不要になっている。
-
-
-
-投稿カードの Tumblr ボタンから、ローカル保存済みの画像を Tumblr に投稿できる。
-確認画面でキャプション・タグを編集してから、Tumblr の投稿画面を開く二段構え。
-
-### 仕組み
-
-Tumblr のシェアツールには、写真URLを直接渡す `content` パラメータと、
-出典（リンク先）になる `canonicalUrl` がある。X-Ray はこう組み合わせている。
-
-- `content` … `/share-img/<token>/<n>` の画像URL
-- `canonicalUrl` … **Xの元投稿URL**。Tumblr上の出典表示がこれになる
-- `caption` … 元投稿へのリンク付きテキスト
-
-画像URLは Tumblr のサーバーから取得されるため、`/share-img` だけは
-外部から到達できる必要がある。`/share/<token>` は OGP 付きの
-プレビューページとしても機能する（共有リンクを直接開いた場合用）。
-
-- `token` は投稿ごとにランダム生成（列挙不可）。`SHARE_TOKEN_TTL_MIN` 後に自動失効
-- このページは確定済みの画像とキャプションだけを返し、DBの中身は晒さない
-- 外部公開が必要なのは `/share` と `/share-img` の2ルートだけ
-
-### セットアップ
-
-`.env` に外部公開時のベースURLを設定する。
-
-```
-PUBLIC_SHARE_BASE_URL=https://share.example.com
-SHARE_TOKEN_TTL_MIN=60
-```
-
-`PUBLIC_SHARE_HOST` も設定すると、そのホスト名宛のリクエストを web 側でも
-`/share` 系だけに制限する（リバースプロキシの制限に加えた二層目の防御）。
-通常は `PUBLIC_SHARE_BASE_URL` から自動抽出されるので省略可。
-
-そして `/share` と `/share-img` だけをリバースプロキシで外に出す。
-X-Ray本体（`/manage` やDB）は公開しないこと。Cloudflare Tunnel を使う場合の
-設定例と手順は `deploy/` にある。ドメインを持っていない場合、動作確認だけなら
-`cloudflared tunnel --url http://localhost:8501` のクイックトンネルで試せる
-（URLは起動ごとに変わるので常用には向かない）。
-
-`PUBLIC_SHARE_BASE_URL` を空にすると共有ボタンは表示されず、機能は無効になる。
-
-### 注意点
-
-- 共有できるのは**ローカル保存済みの画像**のみ（リモートのみ・削除済みは対象外）
-- 画像URL（`/share-img`）に外部到達性が無いと、画像が読み込まれず投稿できない
-- **複数枚の投稿は1枚だけ選んで添付する。** 仕様上 `content` にカンマ区切りで
-  複数URLを渡せることになっているが、現在の Tumblr は複数枚だとフェッチ自体をせず
-  空の投稿画面になる（1枚なら自動添付される）。Tumblr が廃止した画像選択ステップを
-  確認モーダルが代わりに引き受けている。確認画面のサムネをクリックして選ぶ。
-  「全枚数を渡す（実験）」のトグルで本来の渡し方も試せるので、
-  Tumblr 側が直ったらそちらを既定に戻せばよい
-- 公開するのは投稿ページのみ。スクレイパーや管理画面は絶対に外に出さないこと
-
-## 設定と秘密情報
-
-環境ごとの値は `.env` に置く。`docker compose` が自動で読み込む。
-
-```bash
-cp .env.example .env
-vi .env
-```
-
-リポジトリに含めないもの（`.gitignore` 済み）:
-
-- `data/` — **クッキー（生きたセッショントークン）**・DB・保存画像
-- `.env` — IPアドレスなど環境固有の値
-- `tools/profiles/` — ブラウザのログインセッション
-
-`docker-compose.yml` には実IPを書かず、`${PROXY_URL}` のように `.env` を参照させること。
-
-環境固有の手順や構成のメモは `NOTES.local.md`（`.gitignore` 済み）に置いている。
-公開リポジトリに含めたくない実IP・ホスト名・監視対象などはそちらに書く。
+- twscrape は X の内部 API を叩くので、**X 側の仕様変更で突然動かなくなる**。
+  壊れたことに気づけるよう Status に出るようにしてある
+- 取得用の垢が弾かれたら、クッキーを入れ直す（`add-cookies`）か
+  `relogin` / `reactivate` を試す。取得失敗は Status のログに出る
+- 取得は控えめに。間隔を詰めても増えるのは失敗だけ
+- 公開を前提にしていない。外に出すならリバースプロキシ側で認証をかけること

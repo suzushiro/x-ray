@@ -1,0 +1,14 @@
+# X-Ray / Threads 取得のテスト（v80-b1）
+#
+# X・IG のイメージとは分ける。試している途中で依存を入れ替えても、
+# 動いている取得を巻き込まないため。
+FROM python:3.12-slim
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /app
+COPY th-app/app/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY th-app/app/ /app/
+# UID/GID は compose の user: で母艦のユーザーに合わせる
+USER 1000:1000
+ENTRYPOINT ["python"]
+CMD ["th_scraper.py", "--help"]
