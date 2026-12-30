@@ -86,6 +86,10 @@ def main():
             print("    **threads.com を開いてログインした状態**で書き出してください。")
         return 1
     save(cookies)
+    import store
+    conn = store.connect()
+    store.clear_rest(conn, "login")     # 新しいログインなので、休みは終わり
+    conn.close()
     print(f"[+] 取り込みました: {', '.join(sorted(cookies))}（値は表示しません）")
     print("    元の th-data/cookies.txt はもう要らないので消してください。")
     return 0

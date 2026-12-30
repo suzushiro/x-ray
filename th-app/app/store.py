@@ -9,6 +9,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 from datetime import datetime, timezone
 from urllib.parse import urljoin, urlsplit
 
@@ -37,7 +38,18 @@ CREATE INDEX IF NOT EXISTS feed_at ON feed(target, at);
 CREATE TABLE IF NOT EXISTS scrape_log (
     id INTEGER PRIMARY KEY, run_at TEXT NOT NULL, target TEXT, tab TEXT,
     status TEXT NOT NULL, message TEXT, found INTEGER, new INTEGER);
+CREATE TABLE IF NOT EXISTS targets (
+    username TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
+    note TEXT NOT NULL DEFAULT '', missing INTEGER NOT NULL DEFAULT 0,
+    last_ok TEXT, last_error TEXT, added_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS backfill (
+    target TEXT NOT NULL, tab TEXT NOT NULL, cursor TEXT NOT NULL DEFAULT '',
+    done INTEGER NOT NULL DEFAULT 0, pages INTEGER NOT NULL DEFAULT 0,
+    saved INTEGER NOT NULL DEFAULT 0, oldest INTEGER, updated_at TEXT,
+    PRIMARY KEY (target, tab));
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+REST_HOURS = 24
 _COLS = ("code pk username user_pk full_name avatar_url text posted_at url "
          "like_count reply_count repost_count quote_count reply_to is_reply "
          "quote_code media_json raw_json first_seen updated_at").split()
@@ -89,7 +101,7 @@ def log(conn, target, tab, status, message="", found=0, new=0):
                      (now(), target, tab, status, message[:500], found, new))
 
 
-def _open(s, url):
+def open_cdn(s, url):
     """
     転送を追いながら開く。**動画は CDN の別の配信元へ 302 で回される**ことがある
     （2026-12-30 に実機で確認）。画像では起きなかった。
@@ -121,7 +133,7 @@ def _fetch(s, url, dest, want):
     tmp = dest + ".part"
     size = 0
     try:
-        r = _open(s, url)
+        r = open_cdn(s, url)
         try:
             if r.status_code != 200:
                 raise ValueError(f"HTTP {r.status_code}")
@@ -143,12 +155,41 @@ def _fetch(s, url, dest, want):
             os.remove(tmp)
 
 
+def get_meta(conn, key, default=""):
+    r = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return r[0] if r else default
+
+
+def set_meta(conn, key, value):
+    with conn:
+        conn.execute("INSERT INTO meta VALUES (?,?) ON CONFLICT(key)"
+                     " DO UPDATE SET value=excluded.value", (key, str(value)))
+
+
+def rest(conn, scope):
+    """休みに入る。DB に残すので、コンテナを作り直しても忘れない。"""
+    set_meta(conn, f"rest_{scope}", int(time.time()) + REST_HOURS * 3600)
+
+
+def resting(conn, login):
+    """休み中なら残り秒。ログインを使うときは両方の休みを見る。"""
+    scopes = ("all", "login") if login else ("all",)
+    until = max(int(get_meta(conn, f"rest_{s}", "0")) for s in scopes)
+    return max(0, until - int(time.time()))
+
+
+def clear_rest(conn, *scopes):
+    with conn:
+        for s in scopes:
+            conn.execute("DELETE FROM meta WHERE key=?", (f"rest_{s}",))
+
+
 def _ext(url, default):
     m = re.search(r"\.(jpe?g|png|webp|heic|mp4)$", urlsplit(url).path.lower())
     return m.group(1) if m else default
 
 
-def save_media(conn, codes):
+def save_media(conn, codes, videos=True):
     """画像と動画を落とす。URL は数日で切れるので、取った回に落とす。"""
     os.makedirs(MEDIA_DIR, exist_ok=True)
     ok = ng = 0
@@ -166,6 +207,8 @@ def save_media(conn, codes):
                          "video/" if m["type"] == "video" else "image/",
                          "mp4" if m["type"] == "video" else "jpg"),
                         ("thumb", m.get("thumb"), "image/", "jpg")):
+                    if want == "video/" and not videos:
+                        continue
                     if not url or (have.get(key) and os.path.exists(
                             os.path.join(MEDIA_DIR, have[key]))):
                         continue

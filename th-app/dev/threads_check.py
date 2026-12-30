@@ -14,11 +14,13 @@ import json
 import os
 import shutil
 import socket
+import sqlite3
 import ssl
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
@@ -31,11 +33,14 @@ for _k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy",
 sys.path.insert(0, os.path.join(HERE, "..", "app"))
 
 from curl_cffi import CurlOpt, requests  # noqa: E402
+import backfill  # noqa: E402
 import client  # noqa: E402
+import cron  # noqa: E402
 import net  # noqa: E402
 import parse  # noqa: E402
 import session  # noqa: E402
 import store  # noqa: E402
+import targets  # noqa: E402
 import th_scraper  # noqa: E402
 
 fails = []
@@ -49,7 +54,8 @@ def check(label, cond, detail=""):
 
 # 偽サーバーの口。見本のURLにも入れるので先に決める
 _sk = socket.socket(); _sk.bind(("127.0.0.1", 0)); PORT = _sk.getsockname()[1]; _sk.close()
-HOSTS = ("www.threads.com", "a.cdninstagram.com", "b.fna.fbcdn.net", "evil.test")
+HOSTS = ("www.threads.com", "a.cdninstagram.com", "b.fna.fbcdn.net", "evil.test",
+         "static.cdninstagram.com")
 
 # ---- 見本の投稿 -----------------------------------------------------------
 def P(code, who="taro", text="", at=1790000000, reply_to=None, share=None, **kw):
@@ -160,7 +166,7 @@ pem, key = os.path.join(TMP, "c.pem"), os.path.join(TMP, "k.pem")
 subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
                 "-days", "2", "-subj", "/CN=threads.test", "-keyout", key,
                 "-out", pem], check=True, capture_output=True)
-S = {"mode": "ok", "hits": []}
+S = {"mode": "ok", "hits": [], "bad_users": (), "docs": ()}
 TOK = '["LSD",[],{"token":"LSD1"},1]["DTSGInitialData",[],{"token":"DT"},2]'
 
 
@@ -192,6 +198,10 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         self.note()
         mode = S["mode"]
+        if self.headers["Host"].startswith("static."):
+            return self.reply(200, '__d("%s_threadsRelayOperation",[],(function(t,n,r)'
+                              '{a.exports="777"}),null);' % client.MORE["threads"][0],
+                              "application/x-javascript")
         if "threads.com" not in self.headers["Host"]:
             hop = {"vid302": f"https://b.fna.fbcdn.net:{PORT}/moved.mp4",
                    "videvil": f"https://evil.test:{PORT}/moved.mp4",
@@ -210,6 +220,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, "login")
         if mode == "429":
             return self.reply(429)
+        if any(self.path.startswith("/@" + u) for u in S["bad_users"]):
+            return self.html({"x": 1})
         if mode == "404":
             return self.reply(404)
         if mode == "login":
@@ -225,6 +237,17 @@ class H(BaseHTTPRequestHandler):
         data = {"replies": REPLIES, "reposts": REPOSTS}.get(tab, THREADS)
         if mode == "private":
             return self.html({"user": {**USER, "text_post_app_is_private": True}})
+        if mode == "empty":             # リポストを一度もしていない人など
+            return self.html({"user": USER, "mediaData": {
+                "edges": [], "page_info": {"has_next_page": False}}})
+        if mode in ("deep", "cut", "nocursor"):
+            pi = {"deep": {"has_next_page": True, "end_cursor": "C1"},
+                  "cut": {"has_next_page": False},
+                  "nocursor": {"has_next_page": True, "end_cursor": None}}[mode]
+            js = f"https://static.cdninstagram.com:{PORT}/rsrc.php/v4/a.js?x=1"
+            return self.html({"user": USER, "mediaData": {
+                "edges": [{"node": THREADS[0]}], "page_info": pi}},
+                extra=TOK + '"' + js.replace("/", "\\/") + '"')
         if mode == "only_reco":         # おすすめだけが埋まっている画面
             return self.html({"user": USER, "x": [THREADS[3]]})
         if mode == "preload":
@@ -246,6 +269,24 @@ class H(BaseHTTPRequestHandler):
         if S["mode"] == "gql_limit":
             return self.reply(200, json.dumps({"errors": [
                 {"message": "Please wait a few minutes before you try again."}]}))
+        if S["mode"] in ("deep", "cut", "nocursor"):
+            f = parse_qs(body)
+            v = json.loads(f["variables"][0])
+            if "after" not in v:                    # 最初の1ページ
+                pi = ({"has_next_page": True, "end_cursor": "C1"}
+                      if S["mode"] == "cut" else {})
+                return self.reply(200, json.dumps({"data": {"mediaData": {
+                    "edges": [{"node": THREADS[0]}], "page_info": pi}}}))
+            if f["doc_id"][0] not in S["docs"]:
+                return self.reply(200, json.dumps(
+                    {"errors": [{"message": "execution error"}]}))
+            n = int(v["after"][1:])                 # C1 → B1, C2 … C3 で終わり
+            if S.get("break_at") == n:
+                return self.reply(429)
+            return self.reply(200, json.dumps({"data": {"mediaData": {
+                "edges": [{"node": T(P(f"B{n}", at=1700000000 - n * 86400))}],
+                "page_info": {} if S.get("lost") else {
+                    "has_next_page": n < 3, "end_cursor": f"C{n + 1}"}}}}))
         self.reply(200, "for (;;);" + json.dumps({"data": {"mediaData": {"edges": [
             {"node": t} for t in THREADS]}}}))
 
@@ -274,7 +315,21 @@ client.Client.__init__ = lambda self, c=None, sleep=None: _init(self, c, (0, 0))
 
 def go(mode, *argv):
     S["mode"], S["hits"] = mode, []
+    clear()                     # 休みの検査は別にやる。ここでは持ち越さない
     return run(th_scraper.main, list(argv))
+
+
+def clear():
+    c = store.connect()
+    store.clear_rest(c, "all", "login")
+    c.close()
+
+
+def ex(sql, *a):
+    c = store.connect()
+    with c:
+        c.execute(sql, a)
+    c.close()
 
 
 def q(sql, *a):
@@ -286,11 +341,13 @@ def q(sql, *a):
 
 
 rc, out = go("ok", "@taro", "--diag")
-check("診断だけなら保存しない", rc == 0 and not os.path.exists(store.DB_PATH), out)
+check("診断だけなら保存しない", rc == 0 and q(
+    "SELECT (SELECT COUNT(*) FROM posts) + (SELECT COUNT(*) FROM feed)"
+    " + (SELECT COUNT(*) FROM scrape_log)") == [(0,)], out)
 check("診断に秘密の値を出さない",
       not any(w in out for w in ("SECRET", "LSD1", "DT\"")), out)
 
-rc, out = go("ok", "taro")
+rc, out = go("ok", "--login", "taro")
 check("3つのタブを1回ずつ見るだけで済む",
       rc == 0 and [h["path"] for h in S["hits"]]
       == ["/@taro", "/@taro/replies", "/@taro/reposts"], [h["path"] for h in S["hits"]])
@@ -346,7 +403,7 @@ check("前回落とせなかった動画を、転送先から落とす",
 check("転送先にもクッキーを渡さない",
       [h["cookie"] for h in S["hits"] if "fbcdn" in h["host"]] == [""], S["hits"])
 
-rc, out = go("gql", "taro", "--tabs", "threads", "--diag")
+rc, out = go("gql", "--login", "taro", "--tabs", "threads", "--diag")
 sent = parse_qs(S["hits"][-1]["body"])
 check("画面に無ければ問い合わせで取る",
       rc == 0 and "graphql" in out and "'投稿': 3" in out, out)
@@ -354,10 +411,10 @@ check("予備の doc_id と本人の番号を使う",
       sent["doc_id"] == [client.TABS["threads"][2]]
       and json.loads(sent["variables"][0])["userID"] == "10"
       and sent["fb_dtsg"] == ["DT"] and sent["av"] == ["77"])
-go("preload", "taro", "--tabs", "threads", "--diag")
+go("preload", "--login", "taro", "--tabs", "threads", "--diag")
 check("ページに書かれた doc_id を優先する",
       parse_qs(S["hits"][-1]["body"])["doc_id"] == ["4242"])
-rc, out = go("only_reco", "taro", "--tabs", "threads", "--diag")
+rc, out = go("only_reco", "--login", "taro", "--tabs", "threads", "--diag")
 check("おすすめだけの画面を「取れた」と間違えない", "経路: graphql" in out, out)
 
 print("\n== 失敗のしかた ==")
@@ -366,15 +423,15 @@ for mode, word in (("429", "429"), ("login", "ログイン画面"),
                    ("dead", "無効"),
                    ("gql_limit", "アクセス過多")):
     before = open(session.SESSION_FILE).read()
-    rc, out = go(mode, "taro", "hanako")
+    rc, out = go(mode, "--login", "taro", "hanako")
     names = {h["path"] for h in S["hits"] if "/@" in h["path"]}
     check(f"{mode}: その場で全部やめる", rc == 1 and names == {"/@taro"}
           and word in out and "打ち切り" in out, (names, out))
     check(f"{mode}: セッションを壊さない",
           session.load()["sessionid"] == "SECRET-TH", before[:0])
-rc, out = go("changed", "taro", "--tabs", "threads")
+rc, out = go("changed", "--login", "taro", "--tabs", "threads")
 check("画面の形が変わったら失敗と言う", rc == 1 and "プロフィールが読めません" in out, out)
-rc, out = go("gql_err", "taro", "--tabs", "threads")
+rc, out = go("gql_err", "--login", "taro", "--tabs", "threads")
 check("doc_id が古いときはそう言う", rc == 1 and "doc_id" in out, out)
 rc, out = go("private", "taro", "--tabs", "threads")
 check("非公開アカウントだと分かる", rc == 1 and "非公開" in out, out)
@@ -382,14 +439,175 @@ rc, out = go("404", "taro")
 check("居ない人は1回で諦める", rc == 1 and len(S["hits"]) == 1, S["hits"])
 check("失敗が記録に残る", q("SELECT COUNT(*) FROM scrape_log WHERE status='error'")[0][0] >= 8)
 
-rc, out = go("ok", "taro", "--anon", "--tabs", "threads")
-check("--anon ではクッキーを送らない",
+rc, out = go("ok", "taro", "--tabs", "threads")
+check("既定ではクッキーを送らない",
       rc == 0 and not any(h["cookie"] for h in S["hits"]), S["hits"])
-rc, out = go("changed", "taro", "--anon", "--tabs", "threads")
-check("--anon の0件を成功にしない", rc == 1 and "読めませんでした" in out, out)
+rc, out = go("changed", "taro", "--tabs", "threads")
+check("ログインなしの0件を成功にしない", rc == 1 and "見つかりません" in out, out)
+rc, out = go("only_reco", "taro", "--tabs", "threads")
+check("本人の投稿が無い画面を成功にしない", rc == 1 and "読めませんでした" in out, out)
+rc, out = go("empty", "taro", "--tabs", "reposts")
+check("本当に空のタブは失敗にしない", rc == 0 and "0件" in out, out)
 S["hits"] = []
 check("変なユーザー名は送らない", go("ok", "../x")[0] == 2 and not S["hits"])
 check("一度に5人まで", go("ok", *["taro"] * 6)[0] == 2 and not S["hits"])
+
+print("\n== 休み ==")
+S["mode"], S["hits"] = "dead", []
+clear(); rc, out = run(th_scraper.main, ["taro", "--login"])
+check("ログインが死んだら、休むのはログインを使う取得だけ",
+      [r[0] for r in q("SELECT key FROM meta WHERE key LIKE 'rest%'")] == ["rest_login"], out)
+S["mode"], S["hits"] = "ok", []
+rc, out = run(th_scraper.main, ["taro", "--login"])
+check("休み中はログインで触らない", rc == 1 and not S["hits"] and "休み中" in out, out)
+rc, out = run(th_scraper.main, ["taro"])
+check("ログインなしは動き続ける", rc == 0 and len(S["hits"]) == 3, out)
+with open(session.COOKIES_TXT, "w") as f:
+    f.write("#HttpOnly_" + row(".threads.com", "sessionid", "SECRET-TH")
+            + row(".threads.com", "ds_user_id", "77"))
+run(session.main)
+check("クッキーを入れ直すと休みが終わる", not q("SELECT 1 FROM meta WHERE key='rest_login'"))
+S["mode"] = "429"
+run(th_scraper.main, ["taro"])
+S["mode"], S["hits"] = "ok", []
+rc, out = run(th_scraper.main, ["taro"])
+check("429のあとは全部休む", rc == 1 and not S["hits"], out)
+clear()
+
+print("\n== 監視対象 ==")
+rc, out = run(targets.main, ["add", "@Taro", "hanako", "ghost"])
+check("登録できる（大文字と@は揃える）",
+      [r[0] for r in q("SELECT username FROM targets ORDER BY 1")]
+      == ["ghost", "hanako", "taro"], out)
+check("変な名前は断る", run(targets.main, ["add", "../x"])[0] == 1)
+igd = os.path.join(TMP, "ig")
+os.makedirs(igd)
+targets.IG_DIR = igd
+check("IGのDBが無ければ断る・空のDBを作らない",
+      run(targets.main, ["import-ig"])[0] == 1 and os.listdir(igd) == [])
+ic = sqlite3.connect(os.path.join(igd, "insta_ray.db"))
+ic.execute("CREATE TABLE accounts (username TEXT, is_target INT, is_enabled INT)")
+ic.executemany("INSERT INTO accounts VALUES (?,?,?)",
+               [("taro", 1, 1), ("jiro", 1, 1), ("coauthor", 0, 1), ("off", 1, 0)])
+ic.commit()
+ic.close()
+rc, out = run(targets.main, ["import-ig"])
+check("IGの監視対象だけを取り込む・二重に登録しない",
+      rc == 0 and {r[0] for r in q("SELECT username FROM targets")}
+      == {"taro", "hanako", "ghost", "jiro"} and "1人を追加" in out, out)
+run(targets.main, ["remove", "jiro"])
+n = q("SELECT COUNT(*) FROM feed WHERE target='taro'")
+run(targets.main, ["remove", "taro"])
+check("外しても保存済みは残る",
+      n[0][0] > 0 and q("SELECT COUNT(*) FROM feed WHERE target='taro'") == n)
+run(targets.main, ["add", "taro"])
+run(targets.main, ["pause", "hanako"])
+
+print("\n== 定期巡回 ==")
+
+
+def cycle(mode, bad=()):
+    S.update(mode=mode, hits=[], bad_users=bad)
+    try:
+        return run(cron.run_once)
+    finally:
+        S["bad_users"] = ()
+
+
+os.environ["TH_MEDIA"] = "image"
+shutil.rmtree(store.MEDIA_DIR)
+(ok, total), out = cycle("ok", ("ghost",))
+check("休止中の人は見に行かない", (ok, total) == (1, 2)
+      and not [h for h in S["hits"] if "hanako" in h["path"]], out)
+check("巡回はログインを使わない", S["hits"] and not any(
+    w in h["cookie"] for h in S["hits"] for w in ("SECRET", "sessionid", "ds_user")))
+check("image なら動画本体は落とさず表紙だけ",
+      {"P3_1.jpg", "P3_2_thumb.jpg"} <= set(os.listdir(store.MEDIA_DIR))
+      and "P3_2.mp4" not in os.listdir(store.MEDIA_DIR), os.listdir(store.MEDIA_DIR))
+os.environ["TH_MEDIA"] = "none"
+check("居ない人には1回しか聞かない",
+      len([h for h in S["hits"] if "ghost" in h["path"]]) == 1)
+on = "SELECT username FROM targets WHERE enabled=1 ORDER BY 1"
+for _ in range(4):
+    cycle("changed")
+check("全滅が続いても誰も休みにしない（相手側の変更かもしれない）",
+      q(on) == [("ghost",), ("taro",)], q(on))
+cycle("ok", ("ghost",))
+cycle("ok", ("ghost",))
+check("Threadsに居ない人は3回で休みになる", q(on) == [("taro",)], q(on))
+run(targets.main, ["add", "jiro"])
+ex("UPDATE targets SET last_ok=? WHERE username='jiro'", store.now())
+for _ in range(4):
+    cycle("ok", ("jiro",))
+check("一度でも取れた人は自動で休みにしない", ("jiro",) in q(on), q(on))
+run(targets.main, ["remove", "jiro"])
+rc, out = run(targets.main, ["list"])
+check("一覧に理由が出る", "自動で休止" in out, out)
+
+ex("DELETE FROM meta")
+c = store.connect()
+check("初回はすぐ始める", cron.wait_left(c) == 0)
+store.set_meta(c, "last_run", time.time() - 60)
+check("再起動しても間隔を守る", 10000 < cron.wait_left(c) < 10800, cron.wait_left(c))
+store.set_meta(c, "last_run", 0)
+store.rest(c, "all")
+check("休み中は巡回しない", cron.wait_left(c) > 80000)
+store.clear_rest(c, "all")
+store.rest(c, "login")
+check("ログイン側の休みは巡回に響かない", cron.wait_left(c) == 0)
+c.close()
+clear()
+for v, want in (("60", 3600), ("あ", 10800), ("", 10800), ("7200", 7200)):
+    os.environ["TH_INTERVAL"] = v
+    check(f"TH_INTERVAL={v or '空'} → {want}秒", cron.interval() == want)
+
+print("\n== 深堀り ==")
+
+
+def dig(mode, *argv, **kw):
+    S.update({"mode": mode, "hits": [], "break_at": None, "lost": False,
+              "docs": (client.MORE["threads"][1],), **kw})
+    return run(backfill.main, ["taro", "--tabs", "threads", *argv])
+
+
+bf = "SELECT cursor, done, pages FROM backfill WHERE target='taro' AND tab='threads'"
+rc, out = dig("deep", "--pages", "2")
+check("ログインを使う",
+      rc == 0 and S["hits"] and all("SECRET-TH" in h["cookie"] for h in S["hits"]), out)
+check("途中で止まり、続きの位置を覚える", q(bf) == [("C2", 0, 2)], (q(bf), out))
+rc, out = dig("deep", break_at=3)
+check("429なら、取れた所までを覚えて打ち切る",
+      rc == 1 and q(bf) == [("C3", 0, 3)] and "打ち切り" in out, (q(bf), out))
+clear()
+rc, out = dig("deep")
+check("続きから最後まで取る", rc == 0 and q(bf) == [("", 1, 4)]
+      and q("SELECT COUNT(*) FROM posts WHERE code IN ('B1','B2','B3')") == [(3,)],
+      (q(bf), out))
+check("どこまでさかのぼったか分かる", "2023/11/12" in run(backfill.main, ["--list"])[1],
+      run(backfill.main, ["--list"])[1])
+rc, out = dig("deep")
+check("完了済みなら Threads に触らない", rc == 0 and not S["hits"], out)
+rc, out = dig("cut", "--restart")
+check("画面が「続きなし」でも数件で完了にしない",
+      rc == 0 and q(bf) == [("", 1, 4)], (q(bf), out))
+rc, out = dig("nocursor", "--restart")
+check("終わりか分からないときは完了にしない", rc == 1 and q(bf)[0][1] == 0, (q(bf), out))
+rc, out = dig("deep", "--restart", lost=True)
+check("途中で続きの印が欠けても完了にしない",
+      rc == 1 and q(bf)[0][:2] == ("C1", 0), (q(bf), out))
+rc, out = dig("deep", "--restart", docs=("777",))
+check("doc_id が変わっていたら探し直して続ける",
+      rc == 0 and q(bf)[0][1] == 1 and "新しい doc_id" in out, (q(bf), out))
+check("JS を探すときはクッキーを付けない",
+      [h["cookie"] for h in S["hits"] if h["host"].startswith("static.")] == [""], S["hits"])
+rc, out = dig("deep", "--restart", docs=())
+check("見つけても通らなければ、続きの位置を保って失敗と言う",
+      rc == 1 and "doc_id" in out and q(bf)[0][:2] == ("C1", 0), (q(bf), out))
+os.rename(session.SESSION_FILE, session.SESSION_FILE + ".x")
+rc, out = dig("deep")
+check("ログイン情報が無ければ始めない", rc == 1 and not S["hits"], out)
+os.rename(session.SESSION_FILE + ".x", session.SESSION_FILE)
+check("ページ数の上限", dig("deep", "--pages", "51")[0] == 2)
 
 print("\n== 出口 ==")
 net.new_session = _real_session
@@ -453,11 +671,16 @@ root = os.path.join(HERE, "..", "..")
 dc = open(os.path.join(root, "docker-compose.yml"), encoding="utf-8").read()
 base = dc.split("x-th-worker-base:", 1)[1].split("\nservices:", 1)[0]
 check("既定では起動しない", 'profiles: ["th-tools"]' in base)
-check("常駐しない", 'restart: "no"' in base)
+check("道具は常駐しない", 'restart: "no"' in base)
 check("X・IG と同じ出口を使う",
       'HTTPS_PROXY: "${PROXY_URL:-}"' in base
       and 'TH_EXPECT_EGRESS_IP: "${EXPECTED_EGRESS_IP:-}"' in base)
 check("X・IG のデータを触れない", base.count(":/") == 1 and "./th-data:/data" in base)
+cr = dc.split("\n  th-cron:\n", 1)[1].split("\n  th-", 1)[0]
+check("巡回は明示しないと始まらない", 'profiles: ["th-cron"]' in cr)
+check("巡回は落ちても戻る", "restart: unless-stopped" in cr)
+im = dc.split("\n  th-import-ig:\n", 1)[1].split("\n  th-", 1)[0]
+check("IGのDBは読み取り専用で見せる", ":/ig-data:ro" in im)
 
 srv.shutdown()
 shutil.rmtree(TMP, ignore_errors=True)

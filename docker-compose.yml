@@ -67,7 +67,7 @@ x-ig-worker-base: &ig-worker-base
     TZ: "${TZ:-Asia/Tokyo}"
   restart: "no"
 
-# Threads取得のテスト（v80-b1）。**手で動かすだけで常駐しない。**
+# Threads取得（テスト中）。常駐するのは th-cron だけで、それも明示したときだけ。
 # 出口は X・IG と同じ PROXY_URL。別名で持つと回線変更時に片方だけ直して崩れる。
 x-th-worker-base: &th-worker-base
   profiles: ["th-tools"]
@@ -83,6 +83,9 @@ x-th-worker-base: &th-worker-base
     HTTP_PROXY: "${PROXY_URL:-}"
     HTTPS_PROXY: "${PROXY_URL:-}"
     TH_EXPECT_EGRESS_IP: "${EXPECTED_EGRESS_IP:-}"
+    TH_INTERVAL: "${TH_INTERVAL:-10800}"
+    TH_MEDIA: "${TH_MEDIA:-all}"
+    TZ: "${TZ:-Asia/Tokyo}"
   restart: "no"
 
 services:
@@ -301,7 +304,10 @@ services:
         done
 
   # ==========================================================================
-  # Threads取得のテスト（v80-b1）。手順は docs/threads.md
+  # Threads取得（テスト中）。手順は docs/threads.md
+  #
+  #   docker compose --profile th-cron up -d th-cron   # 定期巡回（ログインなし）
+  #   docker compose run --rm th-backfill ユーザー名     # 過去の深堀り（要ログイン）
   # ==========================================================================
   th-import-cookies:
     <<: *th-worker-base
@@ -314,3 +320,26 @@ services:
   th-scrape:
     <<: *th-worker-base
     entrypoint: ["python", "th_scraper.py"]
+
+  th-targets:
+    <<: *th-worker-base
+    entrypoint: ["python", "targets.py"]
+
+  # IG の監視対象を Threads 側へ写す。IG のDBは**読み取り専用**で見せる
+  th-import-ig:
+    <<: *th-worker-base
+    entrypoint: ["python", "targets.py", "import-ig"]
+    volumes:
+      - ./th-data:/data
+      - "${IG_DATA_DIR:-${IG_RAY_DATA_DIR:-./data/ig-ray-empty}}:/ig-data:ro"
+
+  th-backfill:
+    <<: *th-worker-base
+    entrypoint: ["python", "backfill.py"]
+
+  th-cron:
+    <<: *th-worker-base
+    profiles: ["th-cron"]
+    restart: unless-stopped
+    init: true
+    entrypoint: ["python", "cron.py"]

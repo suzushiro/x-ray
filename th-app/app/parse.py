@@ -72,6 +72,28 @@ def groups(data):
     return out
 
 
+def timeline(data):
+    """
+    タブの一覧そのもの（mediaData）。戻り値は (件数, 続きの印) か None。
+    続きの印が空文字なら、そこで終わり。None なら**終わりかどうか分からない**
+    （印が欠けている）。終わりと決めつけると、途中なのに完了になる。
+
+    「0件」と「読めなかった」を分けるのに使う。リポストを一度もしない人の
+    タブは本当に空で、それを毎回エラーにすると本物の故障が埋もれる。
+    """
+    for d in walk(data):
+        m = d.get("mediaData")
+        if isinstance(m, dict) and isinstance(m.get("edges"), list):
+            pi = m.get("page_info") or {}
+            cur = None
+            if pi.get("has_next_page") is False:
+                cur = ""
+            elif pi.get("has_next_page") and pi.get("end_cursor"):
+                cur = str(pi["end_cursor"])
+            return len(m["edges"]), cur
+    return None
+
+
 def profile(data, username):
     want = username.lower()
     for d in walk(data):

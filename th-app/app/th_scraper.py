@@ -1,24 +1,20 @@
 """
-Threads の取得テスト（v80-b1）。**手で動かすだけ。常駐しない。**
+Threads / 1人ずつ手で取る。取れ方を調べるときにも使う。**既定はログインなし。**
 
-  docker compose run --rm th-scrape ユーザー名 --anon --diag   # まず様子を見る
-  docker compose run --rm th-scrape ユーザー名 --diag          # ログインして様子を見る
-  docker compose run --rm th-scrape ユーザー名                 # 保存する
-  docker compose run --rm th-scrape ユーザー名 --media         # 画像と動画も保存
+  docker compose run --rm th-scrape ユーザー名 --diag     # 保存せず様子を見る
+  docker compose run --rm th-scrape ユーザー名 --media    # 画像と動画も保存
+  docker compose run --rm th-scrape ユーザー名 --login    # ログインして見る
 """
 
 import argparse
-import fcntl
 import json
-import os
 import sys
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 import client
-import net
+import common
 import parse
-import session
 import store
 
 MAX_TARGETS = 5         # テスト版の歯止め
@@ -42,10 +38,15 @@ def show(items, posts):
         print(f"    {at} {LABEL[i['kind']]:　<5}{who}{text}{extra}")
 
 
-def scrape(cl, conn, target, tabs, diag=False, media=False):
-    """1アカウント分。失敗したタブの数を返す。Stop は呼び出し側まで上げる。"""
-    print(f"\n== @{target} ==")
-    user, bad = None, 0
+def scrape(cl, conn, target, tabs, diag=False, media="none"):
+    """
+    1アカウント分。Stop は呼び出し側まで上げる。戻り値:
+      ok … 取れたタブの数 / bad … 失敗したタブの数 / error … 最後の失敗
+      missing … アカウントそのものが見つからない
+    """
+    print(f"\n== @{target} ==", flush=True)
+    user = None
+    res = {"ok": 0, "bad": 0, "error": "", "missing": False}
     for tab in tabs:
         try:
             r = cl.tab(target, tab, user)
@@ -59,10 +60,17 @@ def scrape(cl, conn, target, tabs, diag=False, media=False):
                 print(f"    本人分: {dict(Counter(LABEL[i['kind']] for i in mine))}"
                       f" / 無関係で捨てたかたまり: {other}")
                 show(items, posts)
+                res["ok"] += 1
                 continue
             if user and user["private"] and not mine:
                 raise client.ThreadsError("非公開アカウントです（フォローしていないと見えません）")
-            if not mine and r["via"] == "page":
+            if not user:
+                res["missing"] = True
+                raise client.ThreadsError("プロフィールが見つかりません（"
+                                          + json.dumps(r["diag"], ensure_ascii=False)
+                                          + "）")
+            empty = bool(r["timeline"]) and r["timeline"][0] == 0
+            if not mine and not empty and r["via"] == "page":
                 # **0件を成功扱いしない。** 画面の形が変わっても同じ見た目になる
                 raise client.ThreadsError(
                     "投稿が読めませんでした（" + json.dumps(
@@ -70,20 +78,24 @@ def scrape(cl, conn, target, tabs, diag=False, media=False):
             new = store.save(conn, target, items, posts)
             store.log(conn, target, tab, "ok", r["via"], len(mine), new)
             print(f"  [+] {tab}: {len(mine)}件（新規 {new}件）")
+            res["ok"] += 1
             show(items, posts)
-            if media:
-                ok, ng = store.save_media(conn, list(posts))
+            if media != "none" and posts:
+                ok, ng = store.save_media(conn, list(posts), videos=media == "all")
                 print(f"    メディア: {ok}件保存" + (f" / {ng}件失敗" if ng else ""))
         except client.ThreadsError as e:
-            if conn is not None:
+            if not diag:
                 store.log(conn, target, tab, "error", str(e))
             print(f"  [!] {tab}: {e}")
             if isinstance(e, client.Stop):
                 raise
-            bad += 1
+            res["bad"] += 1
+            res["error"] = f"{tab}: {e}"[:300]
             if isinstance(e, client.NotFound):
+                res["missing"] = True
+            if res["missing"]:
                 break           # 居ない人の残りのタブは見に行かない
-    return bad
+    return res
 
 
 def run(a):
@@ -100,56 +112,27 @@ def run(a):
         print(f"[!] --tabs は {','.join(client.TABS)} から選んでください")
         return 2
 
-    if not os.access(session.DATA, os.W_OK):
-        print("[!] th-data/ に書けません。サーバーで `mkdir -p th-data` をしてから、"
-              "持ち主を自分にしてください")
-        return 1
-    cookies = None if a.anon else session.load()
-    if not a.anon and not cookies:
-        print("[!] ログイン情報がありません。th-import-cookies を先に実行するか、"
-              "--anon を付けてください")
-        return 1
-
-    lock = open(os.path.join(session.DATA, ".lock"), "w")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        print("[!] 別の取得が動いています")
-        return 1
-
-    eg = net.check_egress()
-    print(f"[{'+' if eg['ok'] else '!'}] 出口: {eg['reason']}")
-    if not eg["ok"]:
-        print("[!] 中止します")
-        return 1
-
-    cl = client.Client(cookies)
-    conn = None if a.diag else store.connect()
-    print("[*] " + ("ログインなし" if a.anon else "ログインあり")
-          + ("・診断のみ（保存しません）" if a.diag else ""))
-    bad = 0
-    try:
-        for t in targets:
-            bad += scrape(cl, conn, t, tabs, a.diag, a.media)
-    except client.Stop:
-        print("\n[!] ここで打ち切りました。すぐ試し直さないでください")
-        return 1
-    finally:
-        # サーバーが更新したクッキーを引き継ぐ。無効にされたときは上書きしない
-        fresh = {k: v for k, v in cl.cookies().items() if k in session.NAMES}
-        if cookies and fresh.get("sessionid"):
-            session.save({**cookies, **fresh})
-        if conn is not None:
-            conn.close()
-    print(f"\n[*] 終わり（通信 {cl.requests}回"
-          + (f" / 失敗 {bad}件" if bad else "") + "）")
-    return 1 if bad else 0
+        with common.ready(login=a.login) as (cl, conn):
+            print("[*] " + ("ログインあり" if a.login else "ログインなし")
+                  + ("・診断のみ（保存しません）" if a.diag else ""))
+            bad = sum(scrape(cl, conn, t, tabs, a.diag,
+                             "all" if a.media else "none")["bad"] for t in targets)
+            print(f"\n[*] 終わり（通信 {cl.requests}回"
+                  + (f" / 失敗 {bad}件" if bad else "") + "）")
+            return 1 if bad else 0
+    except client.Stop as e:
+        common.stopped(e)
+    except common.Refuse as e:
+        print(f"[!] {e}")
+    return 1
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Threads の取得テスト")
     ap.add_argument("targets", nargs="+", metavar="ユーザー名")
-    ap.add_argument("--anon", action="store_true", help="ログインせずに見る")
+    ap.add_argument("--login", action="store_true", help="ログインして見る")
+    ap.add_argument("--anon", action="store_true", help=argparse.SUPPRESS)  # b2 までの名残
     ap.add_argument("--diag", action="store_true", help="保存せず、取れ方だけ出す")
     ap.add_argument("--media", action="store_true", help="画像と動画も保存する")
     ap.add_argument("--tabs", default="threads,replies,reposts")
