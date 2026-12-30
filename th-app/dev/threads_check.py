@@ -62,7 +62,8 @@ def P(code, who="taro", text="", at=1790000000, reply_to=None, share=None, **kw)
     pk = {"taro": "10", "hanako": "20", "jiro": "30"}[who]
     p = {"pk": "9" + code, "code": code, "taken_at": at, "media_type": 19,
          "caption": {"text": text or code}, "like_count": 1,
-         "user": {"pk": pk, "username": who, "full_name": who.title()},
+         "user": {"pk": pk, "username": who, "full_name": who.title(),
+                  "profile_pic_url": f"https://a.cdninstagram.com:{PORT}/icon.jpg"},
          "text_post_app_info": {
              "direct_reply_count": 0, "is_reply": bool(reply_to),
              "reply_to_author": {"username": reply_to} if reply_to else None,
@@ -220,6 +221,11 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, "login")
         if mode == "429":
             return self.reply(429)
+        if S.get("ghost_mode") and self.path.startswith("/@ghost"):
+            if S["ghost_mode"] == "login":
+                return self.reply(302, Location="/login/?next=x")
+            return self.html({"user": {**USER, "username": "ghost",
+                                       "text_post_app_is_private": True}})
         if any(self.path.startswith("/@" + u) for u in S["bad_users"]):
             return self.html({"x": 1})
         if mode == "404":
@@ -486,15 +492,23 @@ targets.IG_DIR = igd
 check("IGのDBが無ければ断る・空のDBを作らない",
       run(targets.main, ["import-ig"])[0] == 1 and os.listdir(igd) == [])
 ic = sqlite3.connect(os.path.join(igd, "insta_ray.db"))
-ic.execute("CREATE TABLE accounts (username TEXT, is_target INT, is_enabled INT)")
-ic.executemany("INSERT INTO accounts VALUES (?,?,?)",
-               [("taro", 1, 1), ("jiro", 1, 1), ("coauthor", 0, 1), ("off", 1, 0)])
+ic.execute("CREATE TABLE accounts (username TEXT, is_target INT, is_enabled INT,"
+           " categories_json TEXT)")
+ic.executemany("INSERT INTO accounts VALUES (?,?,?,?)",
+               [("taro", 1, 1, '["art"]'), ("jiro", 1, 1, None),
+                ("hanako", 1, 1, '["news"]'),
+                ("coauthor", 0, 1, None), ("off", 1, 0, None)])
 ic.commit()
 ic.close()
+ex("UPDATE targets SET categories='[\"gadget\"]' WHERE username='hanako'")
 rc, out = run(targets.main, ["import-ig"])
 check("IGの監視対象だけを取り込む・二重に登録しない",
       rc == 0 and {r[0] for r in q("SELECT username FROM targets")}
       == {"taro", "hanako", "ghost", "jiro"} and "1人を追加" in out, out)
+check("カテゴリも写す・こちらで付けたものは変えない",
+      dict(q("SELECT username, categories FROM targets"))
+      == {"taro": '["art"]', "hanako": '["gadget"]', "ghost": "[]", "jiro": "[]"},
+      q("SELECT username, categories FROM targets"))
 run(targets.main, ["remove", "jiro"])
 n = q("SELECT COUNT(*) FROM feed WHERE target='taro'")
 run(targets.main, ["remove", "taro"])
@@ -502,6 +516,24 @@ check("外しても保存済みは残る",
       n[0][0] > 0 and q("SELECT COUNT(*) FROM feed WHERE target='taro'") == n)
 run(targets.main, ["add", "taro"])
 run(targets.main, ["pause", "hanako"])
+
+# b3 の DB（列が少ない）を同じ中身で作り直す。途中で store を通すと表が
+# 作り直されるので、素の接続で一気にやる
+rc_ = sqlite3.connect(store.DB_PATH)
+with rc_:
+    rows_ = rc_.execute("SELECT username, enabled, added_at FROM targets").fetchall()
+    rc_.execute("DROP TABLE targets")
+    rc_.execute("CREATE TABLE targets (username TEXT PRIMARY KEY,"
+                " enabled INTEGER NOT NULL DEFAULT 1, note TEXT NOT NULL DEFAULT '',"
+                " missing INTEGER NOT NULL DEFAULT 0, last_ok TEXT, last_error TEXT,"
+                " added_at TEXT NOT NULL)")
+    rc_.executemany("INSERT INTO targets (username, enabled, added_at)"
+                    " VALUES (?,?,?)", rows_)
+rc_.close()
+check("b3 で作った DB にも列が足される・中身は残る",
+      q("SELECT username, enabled, categories, muted FROM targets ORDER BY 1")
+      == [("ghost", 1, "[]", 0), ("hanako", 0, "[]", 0), ("taro", 1, "[]", 0)],
+      q("SELECT * FROM targets"))
 
 print("\n== 定期巡回 ==")
 
@@ -521,6 +553,13 @@ check("休止中の人は見に行かない", (ok, total) == (1, 2)
       and not [h for h in S["hits"] if "hanako" in h["path"]], out)
 check("巡回はログインを使わない", S["hits"] and not any(
     w in h["cookie"] for h in S["hits"] for w in ("SECRET", "sessionid", "ds_user")))
+check("アイコンと名前を覚える",
+      q("SELECT full_name, avatar FROM targets WHERE username='taro'")
+      == [("Taro", "avatar_taro.jpg")]
+      and os.path.exists(os.path.join(store.MEDIA_DIR, "avatar_taro.jpg")),
+      q("SELECT full_name, avatar FROM targets"))
+cycle("ok", ("ghost",))
+check("アイコンは毎回は取り直さない", not [h for h in S["hits"] if "icon" in h["path"]])
 check("image なら動画本体は落とさず表紙だけ",
       {"P3_1.jpg", "P3_2_thumb.jpg"} <= set(os.listdir(store.MEDIA_DIR))
       and "P3_2.mp4" not in os.listdir(store.MEDIA_DIR), os.listdir(store.MEDIA_DIR))
@@ -535,6 +574,15 @@ check("全滅が続いても誰も休みにしない（相手側の変更かも�
 cycle("ok", ("ghost",))
 cycle("ok", ("ghost",))
 check("Threadsに居ない人は3回で休みになる", q(on) == [("taro",)], q(on))
+for mode, word in (("login", "見つからない"), ("private", "非公開")):
+    run(targets.main, ["resume", "ghost"])
+    S["ghost_mode"] = mode
+    for _ in range(3):
+        cycle("ok")
+    n = len([h for h in S["hits"] if "ghost" in h["path"]])
+    note = q("SELECT note FROM targets WHERE username='ghost'")[0][0]
+    check(f"{mode}: 1回だけ見て、3周で休みにする", n == 1 and word in note, (n, note))
+S["ghost_mode"] = None
 run(targets.main, ["add", "jiro"])
 ex("UPDATE targets SET last_ok=? WHERE username='jiro'", store.now())
 for _ in range(4):

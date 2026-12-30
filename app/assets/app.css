@@ -484,6 +484,12 @@
         color: var(--c-alert);
     }
 
+    .src-th {
+        border-color: var(--c-dim);
+        background: transparent;
+        color: var(--c-ink);
+    }
+
     .avatar {
         @apply flex size-10 shrink-0 items-center justify-center overflow-hidden
                rounded-full border text-xs font-bold;
@@ -677,7 +683,7 @@
     }
     .quoted-avatar img { @apply size-full object-cover; }
     .quoted-name { @apply font-semibold; }
-    .quoted-handle, .quoted-time { @apply text-xs; color: var(--c-dim); }
+    .quoted-handle, .quoted-time, .quoted-rel { @apply text-xs; color: var(--c-dim); }
     .quoted-time::before { content: "· "; }
     .quoted-content { @apply mt-1.5 text-sm leading-relaxed break-words whitespace-pre-wrap; }
     .quoted-media { @apply mt-2 grid gap-1 overflow-hidden rounded-[10px]; }

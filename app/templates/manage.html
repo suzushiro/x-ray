@@ -126,6 +126,10 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
                 {% if g.name == 'x' %}
                 追加後、次回スクレイプ（15分おき）から取得が始まります。すぐ取得したい場合:<br>
                 <code>docker exec -it x-ray-worker python scraper.py</code>
+                {% elif g.name == 'th' %}
+                追加後、次回の巡回（既定3時間おき）から取得が始まります。<br>
+                <strong>過去の投稿は別操作です</strong>（ログインを使います）:<br>
+                <code>docker compose run --rm th-backfill ユーザー名</code>
                 {% else %}
                 追加後、次回の巡回（既定6時間おき）から取得が始まります。<br>
                 <strong>過去の投稿は別操作です。</strong>一覧の「さかのぼり登録」を押し、
@@ -233,6 +237,7 @@ main { max-width: 760px; margin: 0 auto; padding: 16px; }
                         {% if a.archived_at %}
                         <span class="mini-pill">{{ a.archived_at }} 停止</span>
                         {% endif %}
+                        {% if a.note %}<span class="mini-pill">{{ a.note }}</span>{% endif %}
                     </div>
                     <div class="msg m-edit"></div>
                 </div>

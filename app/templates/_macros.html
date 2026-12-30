@@ -2,6 +2,7 @@
 {# 引用RTの引用元を表す埋め込みミニカード #}
 <a href="{{ q.url }}" target="_blank" class="quoted-card">
     <div class="quoted-head">
+        {% if q.relation == 'reply' %}<span class="quoted-rel">返信先</span>{% endif %}
         <span class="quoted-avatar">
             {% if q.profile_image_url %}
             <img src="{{ q.profile_image_url }}" alt="" loading="lazy" onerror="this.style.display='none'">
@@ -17,7 +18,7 @@
         {% for m in q.media %}<img src="{{ m }}" loading="lazy" alt="">{% endfor %}
     </div>
     {% endif %}
-    <div class="quoted-foot">♥ {{ q.like_count }} · 🔁 {{ q.retweet_count }} · Xで見る ↗</div>
+    <div class="quoted-foot">♥ {{ q.like_count }} · 🔁 {{ q.retweet_count }} · {{ 'Threads' if q.source == 'th' else 'X' }}で見る ↗</div>
 </a>
 {% endmacro %}
 
@@ -27,16 +28,19 @@
     {% set rt_parts = t.content[3:].split(':', 1) %}
     {% set rt_user = rt_parts[0].strip().lstrip('@') %}
     {% set rt_body = rt_parts[1].strip() if rt_parts|length > 1 else t.content %}
+    {% set rt_url = ('https://www.threads.com/@' if t.source == 'th' else 'https://x.com/') ~ rt_user %}
 {% endif %}
 <div class="tweet{% if is_rt %} is-rt{% endif %}">
     {% if is_rt %}
     <div class="rt-header">
-        🔁 {{ t.display_name }} が <a href="https://x.com/{{ rt_user }}" target="_blank">@{{ rt_user }}</a> をリポスト
+        🔁 {{ t.display_name }} が <a href="{{ rt_url }}" target="_blank">@{{ rt_user }}</a> をリポスト
+        {% if t.source == 'th' %}<span class="src-badge src-th">Threads</span>{% endif %}
     </div>
     {% endif %}
     <div class="tweet-head">
         <div class="avatar">
-            {% if is_rt %}
+            {% if is_rt and t.source == 'th' %}{{ (rt_user or '?')[:2] }}
+            {% elif is_rt %}
             <img src="https://unavatar.io/twitter/{{ rt_user }}" alt="{{ rt_user }}" loading="lazy" onerror="this.onerror=null;this.style.display='none';this.parentNode.textContent='{{ (rt_user or '?')[:2] }}'">
             {% elif t.profile_image_url %}
             <img src="{{ t.profile_image_url }}" alt="{{ t.display_name }}" loading="lazy" onerror="this.onerror=null;this.style.display='none';this.parentNode.textContent='{{ (t.display_name or t.screen_name or '?')[:2] }}'">
@@ -47,10 +51,11 @@
         {% if is_rt %}
         <span class="tweet-name">@{{ rt_user }}</span>
         {% else %}
-        {% if t.source == 'ig' %}
-        <a href="/user/ig:{{ t.screen_name }}" style="text-decoration:none;color:inherit"><span class="tweet-name">{{ t.display_name or t.screen_name }}</span></a>
+        {% if t.source != 'x' %}
+        <a href="/user/{{ t.source }}:{{ t.screen_name }}" style="text-decoration:none;color:inherit"><span class="tweet-name">{{ t.display_name or t.screen_name }}</span></a>
         <span class="tweet-handle">@{{ t.screen_name }}</span>
-        <span class="src-badge src-ig" title="IG-Rayのアーカイブ">IG</span>
+        {% if t.source == 'ig' %}<span class="src-badge src-ig" title="IG-Rayのアーカイブ">IG</span>
+        {% else %}<span class="src-badge src-th">Threads</span>{% endif %}
         {% else %}
         <a href="/user/{{ t.screen_name }}" style="text-decoration:none;color:inherit"><span class="tweet-name">{{ t.display_name }}</span></a>
         <span class="tweet-handle">@{{ t.screen_name }}</span>
@@ -82,7 +87,7 @@
          data-imgs="{{ t.media_b64 }}" data-handle="{{ t.screen_name }}" data-dt="{{ t.created_at_dt }}"
          {# IGは読むだけなので削除の手がかりを渡さない。
             data-tid が空だとライトボックスの削除ボタンが出ない。 #}
-         data-tid="{{ '' if t.source == 'ig' else t.tweet_id }}" data-mindexes="{{ t.media_idx | join(',') }}">
+         data-tid="{{ t.tweet_id if t.source == 'x' else '' }}" data-mindexes="{{ t.media_idx | join(',') }}">
         {% for m in t.display_imgs %}
         <img src="{{ m }}" loading="lazy" data-idx="{{ loop.index0 }}" onclick="imgClick(this)">
         {% endfor %}
@@ -99,7 +104,7 @@
        持っていない（v77より前に取り込んだ）投稿は、今までどおりXへ飛ばす。 #}
     {% if t.videos %}
     {% for v in t.videos %}
-    {% set playable = v.variants and t.source != 'ig' %}
+    {% set playable = v.local or (v.variants and t.source == 'x') %}
     <div class="video-thumb"
          data-tweet-id="{{ t.tweet_id }}" data-index="{{ loop.index0 }}"
          data-post-url="{{ v.url }}"
@@ -114,7 +119,7 @@
         <a href="{{ v.url }}" target="_blank">
             <img src="{{ v.thumb }}" loading="lazy" alt="動画サムネイル">
             <div class="play-overlay"><div class="play-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div></div>
-            <span class="video-label">Xで再生 ↗</span>
+            <span class="video-label">{{ {'ig': 'Instagram', 'th': 'Threads'}.get(t.source, 'X') }}で再生 ↗</span>
         </a>
         {% endif %}
     </div>
@@ -143,15 +148,15 @@
                     data-tid="{{ t.tweet_id }}" data-handle="{{ t.screen_name }}"
                     {# キャプションの既定はハンドル名だが、覚えておくキーは
                        出自を含める（XとIGで同名のアカウントがありうる）。 #}
-                    data-pkey="{{ 'ig:' ~ t.screen_name if t.source == 'ig' else t.screen_name }}"
+                    data-pkey="{{ t.source ~ ':' ~ t.screen_name if t.source != 'x' else t.screen_name }}"
                     data-url="{{ t.url }}"
                     data-cats="{{ t.categories_b64 }}"
                     onclick="openTumblrShare(this)">t</button>
             {% endif %}
-            {% if t.source == 'ig' %}
+            {% if t.source != 'x' %}
             <button class="bm-btn" title="このアカウントをミュート"
-                    onclick="muteFromCard(this, '{{ t.screen_name }}', 'ig')">🔇</button>
-            <a href="{{ t.url }}" target="_blank" class="tweet-link">Instagramで見る →</a>
+                    onclick="muteFromCard(this, '{{ t.screen_name }}', '{{ t.source }}')">🔇</button>
+            <a href="{{ t.url }}" target="_blank" class="tweet-link">{{ 'Instagram' if t.source == 'ig' else 'Threads' }}で見る →</a>
             {% else %}
             {# Xのミュートは「リポスト元」を伏せるためのもの。
                監視対象（この投稿の主）は伏せられないので、
@@ -201,6 +206,16 @@
         {% endfor %}
     </div>
     {% endif %}
+    {% for v in r.videos if v.local %}
+    <div class="video-thumb" data-tweet-id="{{ r.tweet_id }}" data-index="{{ loop.index0 }}"
+         data-post-url="{{ v.url }}" data-local="{{ v.local }}">
+        <button type="button" class="video-open" aria-label="動画を再生">
+            <img src="{{ v.thumb }}" loading="lazy" alt="動画サムネイル">
+            <div class="play-overlay"><div class="play-btn"><svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></div></div>
+            <span class="video-label">再生</span>
+        </button>
+    </div>
+    {% endfor %}
     <div class="tweet-footer">
         <span class="stat" title="いいね"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M12 20s-7-4.5-7-9.5A3.5 3.5 0 0 1 12 8a3.5 3.5 0 0 1 7 2.5c0 5-7 9.5-7 9.5z"/></svg>{{ r.like_count }}</span>
         <span class="stat" title="リポスト"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" width="13" height="13" aria-hidden="true"><path d="M4 9V7a2 2 0 0 1 2-2h11"/><path d="m14 2 3 3-3 3"/><path d="M20 15v2a2 2 0 0 1-2 2H7"/><path d="m10 22-3-3 3-3"/></svg>{{ r.retweet_count }}</span>
@@ -210,7 +225,7 @@
             <button class="dl-btn" data-imgs="{{ r.media_b64 }}" data-handle="{{ r.screen_name }}"
                     data-dt="{{ r.created_at_dt }}" onclick="dlAllBtn(this)">↓ {{ r.display_imgs|length }}枚</button>
             {% endif %}
-            <a href="{{ r.url }}" target="_blank" class="tweet-link">Xで見る →</a>
+            <a href="{{ r.url }}" target="_blank" class="tweet-link">{{ 'Threads' if r.source == 'th' else 'X' }}で見る →</a>
         </div>
     </div>
 </div>

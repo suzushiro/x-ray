@@ -125,6 +125,48 @@
     </section>
     {% endif %}
 
+    {% if th %}
+    <section class="storage-card">
+        <h2 style="font-size:15px;margin-bottom:10px">Threads</h2>
+        {% if th.login_rest_h %}
+        <p class="st-note">ログインを使う深堀りは休み中です（あと {{ th.login_rest_h }}時間）。</p>
+        {% endif %}
+        <div class="st-scroll">
+            <table class="st-table">
+                <tr><th>時刻</th><th>結果</th><th>アカウント</th><th>タブ</th>
+                    <th>件数</th><th>新規</th><th>詳細</th></tr>
+                {% for l in th.logs %}
+                <tr>
+                    <td>{{ (l.run_at or '')[:19].replace('T', ' ') }}</td>
+                    <td class="{{ 'ok' if l.status == 'ok' else 'error' }}">{{ l.status }}</td>
+                    <td>{{ '@' ~ l.target if l.target else '（1周）' }}</td>
+                    <td>{{ l.tab or '' }}</td>
+                    <td>{{ l.found }}</td>
+                    <td>{{ l.new }}</td>
+                    <td class="muted">{{ (l.message or '')[:120] }}</td>
+                </tr>
+                {% endfor %}
+            </table>
+        </div>
+        {% if th.jobs %}
+        <h2 style="font-size:15px;margin:16px 0 10px">Threads 過去の深堀り</h2>
+        <div class="st-scroll">
+            <table class="st-table">
+                <tr><th>状態</th><th>アカウント</th><th>タブ</th><th>頁</th>
+                    <th>新規</th><th>最古</th></tr>
+                {% for j in th.jobs %}
+                <tr>
+                    <td>{{ '完了' if j.done else '途中' }}</td>
+                    <td>@{{ j.target }}</td><td>{{ j.tab }}</td><td>{{ j.pages }}</td>
+                    <td>{{ j.saved }}</td><td>{{ j.oldest or '—' }}</td>
+                </tr>
+                {% endfor %}
+            </table>
+        </div>
+        {% endif %}
+    </section>
+    {% endif %}
+
     {# 過去投稿のさかのぼり取得。ig-ray では `backfill list` を叩かないと
        見えず、止まっていても気づけなかった。IGが繋がっていない時は節ごと出さない。 #}
     {% if ig_backfill %}

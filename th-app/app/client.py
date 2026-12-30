@@ -92,6 +92,14 @@ class Stop(ThreadsError):
         self.scope = scope
 
 
+class Hidden(ThreadsError):
+    """
+    ログインなしでは見られない。**Threads をやっていない人もこれになる**
+    （居ない人の URL は 404 ではなくログイン画面へ飛ばされる。2026-12-30 に
+    12人で確認。ログインして見ても中身の無い画面だった）。
+    """
+
+
 class Refused(ThreadsError):
     """問い合わせが通らない。doc_id が変わったときもこれになる。"""
 
@@ -138,7 +146,7 @@ class Client:
         if "/login" in url:
             if self.logged_in:
                 raise Stop("ログイン画面に戻されました。クッキーを取り直してください")
-            raise ThreadsError("ログインを求められました（ログインなしでは見られません）")
+            raise Hidden("Threads に無いか、ログインなしでは見られません")
         if not url.startswith(BASE):
             raise ThreadsError("threads.com の外へ飛ばされました")
         if self.logged_in and not self.cookies().get("sessionid"):

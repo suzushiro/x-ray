@@ -38,9 +38,25 @@ def add(conn, names):
     return n
 
 
+def copy_ig(conn, rows):
+    """
+    IG の監視対象を写す。戻り値は (追加した人数, カテゴリを入れた人数)。
+    **Threads 側で付けたカテゴリは上書きしない**（空のときだけ入れる）。
+    """
+    new = add(conn, [r[0] for r in rows])
+    cats = 0
+    with conn:
+        for name, c in rows:
+            if c and c != "[]":
+                cats += conn.execute(
+                    "UPDATE targets SET categories=? WHERE username=?"
+                    " AND categories='[]'", (c, name.lower())).rowcount
+    return new, cats
+
+
 def ig_targets(ig_dir=None):
     """
-    IG の監視対象を読む。**読むだけ。** 空のDBを作らないよう必ず mode=ro で開く。
+    IG の監視対象を [(名前, カテゴリのJSON)] で読む。**読むだけ。** 空のDBを作らないよう必ず mode=ro で開く。
 
     共同投稿の相手も accounts に行ができるので、is_target で絞る。
     IG 側は投稿を溜めている最中（WAL）で、読み取り専用のマウントだと
@@ -56,8 +72,8 @@ def ig_targets(ig_dir=None):
             try:
                 c = sqlite3.connect(f"file:{p}?{q}", uri=True, timeout=10)
                 try:
-                    return [r[0] for r in c.execute(
-                        "SELECT username FROM accounts"
+                    return [(r[0], r[1]) for r in c.execute(
+                        "SELECT username, categories_json FROM accounts"
                         " WHERE is_target=1 AND is_enabled=1 ORDER BY username")]
                 finally:
                     c.close()
@@ -79,11 +95,11 @@ def show(conn):
     for r in rows:
         n = conn.execute("SELECT COUNT(*) FROM feed WHERE target=? AND"
                          " kind<>'context'", (r["username"],)).fetchone()[0]
-        mark = "✓" if r["enabled"] else "休"
+        mark = "🔇" if r["muted"] else "✓" if r["enabled"] else "休"
         note = r["note"] or (r["last_error"] or "")
         print(f"  {mark} {r['username']:<30} {n:>5}件  最終取得 {_ago(r['last_ok'])}"
               + (f"  {note[:60]}" if note else ""))
-    on = sum(r["enabled"] for r in rows)
+    on = sum(r["enabled"] and not r["muted"] for r in rows)
     print(f"  計 {len(rows)}人（巡回中 {on}人）")
     for scope, what in (("all", "すべての取得"), ("login", "ログインを使う取得")):
         until = int(store.get_meta(conn, f"rest_{scope}", "0"))
@@ -98,8 +114,10 @@ def main(argv):
         if cmd == "list":
             show(conn)
         elif cmd == "import-ig":
-            names = ig_targets()
-            print(f"[+] IG の監視対象 {len(names)}人のうち、{add(conn, names)}人を追加しました")
+            rows = ig_targets()
+            new, cats = copy_ig(conn, rows)
+            print(f"[+] IG の監視対象 {len(rows)}人のうち、{new}人を追加、"
+                  f"{cats}人にカテゴリを入れました")
             print("    Threads をやっていない人は、巡回が自動で休みにします")
         elif cmd == "clear-rest":
             store.clear_rest(conn, "all", "login")

@@ -29,6 +29,17 @@
             ・ <a href="/status" class="health-link">詳細 →</a>
         </div>
         {% endif %}
+        {% if th_health and th_health.stale %}
+        <div class="health health-error">
+            🛑 Threads: {{ th_health.stale.hours }}時間 取得できていません
+            （しきい値 {{ th_health.stale.limit_h }}時間）
+            ・ <a href="/status" class="health-link">詳細 →</a>
+        </div>
+        {% elif th_health and th_health.rest %}
+        <div class="health health-warn">
+            ⚠️ Threads: 制限を受けたので休んでいます（あと {{ th_health.rest.hours }}時間）
+        </div>
+        {% endif %}
         {% if ig_health %}
         {# IG取得側の異常。X側とは別に出す（原因も対処先も別のため）。 #}
         {% if ig_health.stale %}

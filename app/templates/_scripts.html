@@ -53,7 +53,8 @@
          壊れるので、文言はHTML側に置いてJSは差し替えるだけにする。 #}
       <div class="tmb-note" id="tmb-note-src"
            data-x="選んだ投稿先にそのまま投稿します。出典はXの元投稿になります。"
-           data-ig="選んだ投稿先にそのまま投稿します。出典はInstagramの元投稿になります。">
+           data-ig="選んだ投稿先にそのまま投稿します。出典はInstagramの元投稿になります。"
+           data-th="選んだ投稿先にそのまま投稿します。出典はThreadsの元投稿になります。">
         選んだ投稿先にそのまま投稿します。出典はXの元投稿になります。
       </div>
       <div class="tmb-msg" id="tmb-msg"></div>
@@ -505,10 +506,10 @@ function openTumblrShare(btn) {
     tmbCtx.defTags = cats.join(', ');
     // 覚えてある内容のキーは出自込み（data-pkey）。表示名とは別物。
     tmbCtx.pkey = btn.dataset.pkey || tmbCtx.handle;
-    tmbCtx.isIg = (tmbCtx.pkey || '').indexOf('ig:') === 0;
+    const from = ((tmbCtx.pkey || '').match(/^(ig|th):/) || [])[1] || 'x';
     const note = document.getElementById('tmb-note-src');
     if (note) {
-        note.textContent = tmbCtx.isIg ? note.dataset.ig : note.dataset.x;
+        note.textContent = note.dataset[from];
     }
     const preset = tmbPresets[tmbCtx.pkey];
     document.getElementById('tmb-caption').value =
@@ -677,7 +678,7 @@ async function muteSet(btn, username, source, muted) {
 
 // カードからのミュート。効果が出自で違うので、文面も分ける。
 async function muteFromCard(btn, username, source) {
-    const note = source === 'ig'
+    const note = source !== 'x'
         ? 'ミュート中は取得も表示もされません。\n'
         : 'リポスト・引用リポストの表示から外れます（取得は止まりません）。\n';
     if (!confirm(`@${username} をミュートしますか？\n\n` + note

@@ -138,12 +138,18 @@ services:
       # -wal を残したまま落ちていると :ro では開けずタイムラインごと落ちる。
       # 書き込みは app/ig_bridge.py が PRAGMA query_only で禁じている。
       - "${IG_DATA_DIR:-${IG_RAY_DATA_DIR:-./data/ig-ray-empty}}:/ig-data"
+      # Threads のアーカイブ。:ro にしない理由は IG と同じ
+      - ./th-data:/th-data
     environment:
       <<: *image-env
       DB_PATH: /data/data.db
       # IG-Ray 統合。空にすると統合そのものが無効になる。
       IG_DB_PATH: "${IG_DB_PATH:-}"
       IG_CACHE_DIR: "${IG_CACHE_DIR:-/ig-data/cache}"
+      # Threads。DB がまだ無ければ画面には何も出ない
+      TH_DB_PATH: /th-data/threads.db
+      TH_MEDIA_DIR: /th-data/media
+      TH_INTERVAL: "${TH_INTERVAL:-10800}"
       # 使える垢の枚数を画面に出すため（読むだけ）。v78まで渡し忘れていて、
       # 右カラムの「使える垢」が本番では出ていなかった。
       TWSCRAPE_DB: /data/accounts_pool.db

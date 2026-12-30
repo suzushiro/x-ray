@@ -42,15 +42,16 @@ def scrape(cl, conn, target, tabs, diag=False, media="none"):
     """
     1アカウント分。Stop は呼び出し側まで上げる。戻り値:
       ok … 取れたタブの数 / bad … 失敗したタブの数 / error … 最後の失敗
-      missing … アカウントそのものが見つからない
+      missing … 見られない（Threads に無い・非公開）。残りのタブは見に行かない
+      user … プロフィール（取れたとき）
     """
     print(f"\n== @{target} ==", flush=True)
     user = None
-    res = {"ok": 0, "bad": 0, "error": "", "missing": False}
+    res = {"ok": 0, "bad": 0, "error": "", "missing": False, "user": None}
     for tab in tabs:
         try:
             r = cl.tab(target, tab, user)
-            user = r["user"]
+            user = res["user"] = r["user"]
             items, posts, other = parse.feed(r["groups"], target,
                                              (user or {}).get("pk", ""))
             mine = [i for i in items if i["kind"] != "context"]
@@ -63,6 +64,7 @@ def scrape(cl, conn, target, tabs, diag=False, media="none"):
                 res["ok"] += 1
                 continue
             if user and user["private"] and not mine:
+                res["missing"] = True
                 raise client.ThreadsError("非公開アカウントです（フォローしていないと見えません）")
             if not user:
                 res["missing"] = True
@@ -91,7 +93,7 @@ def scrape(cl, conn, target, tabs, diag=False, media="none"):
                 raise
             res["bad"] += 1
             res["error"] = f"{tab}: {e}"[:300]
-            if isinstance(e, client.NotFound):
+            if isinstance(e, (client.NotFound, client.Hidden)):
                 res["missing"] = True
             if res["missing"]:
                 break           # 居ない人の残りのタブは見に行かない

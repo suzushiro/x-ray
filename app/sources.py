@@ -29,11 +29,13 @@ UNION ALL は列名ではなく**位置**で対応するので、並びがずれ
 
 import json
 import os
+import re
 import shutil
 import sqlite3
 from datetime import datetime, timezone
 
 import ig_bridge
+import th_bridge
 
 
 # (共通列名, X側の式, IG側の式)
@@ -157,6 +159,18 @@ class Source:
 
     def available(self, conn):
         return True
+
+    # True の出自は、使い始めるまで管理・ミュート画面にも出さない。
+    # False なら「読めません」の枠を出す（設定ミスに気づけるように）
+    hide_until_used = False
+
+    def configured(self):
+        """使うつもりがあるか。False なら切り替えの選択肢には出さない。"""
+        return True
+
+    def problem(self):
+        """使うつもりがあるのに読めないときの理由。"""
+        return ""
 
     def owns(self, post_id):
         return bool(post_id) and str(post_id).startswith(self.id_prefix)
@@ -917,6 +931,12 @@ class IgSource(Source):
     def attach(self, conn):
         return self._b.attach(conn)
 
+    def configured(self):
+        return self._b.configured()
+
+    def problem(self):
+        return self._b.IG_LAST_ERROR or self._b.IG_DB_REASON
+
     def available(self, conn):
         # この接続に実際に ATTACH できているかを見る。
         # リクエスト状態（flask の g）に頼らないので、テストや CLI から
@@ -1407,6 +1427,327 @@ class IgSource(Source):
         return self._b.shortcode_of(owner) or owner
 
 
+class ThSource(Source):
+    """
+    Threads。th-data/threads.db を ATTACH して読む。
+
+    投稿の中身（posts）と、誰のところに出たか（feed）が分かれている。
+    画面の1行は feed の1行。リポストは X と同じ「RT @相手: 本文」の形に
+    そろえるので、カードの見た目はそのまま使える。
+    """
+
+    name = "th"
+    hide_until_used = True
+    label = "TH"
+    long_label = "Threads"
+
+    # POST_COLUMNS の並びのまま、Threads 側の式を当てる。
+    # 書き忘れると projection() が KeyError で落ちる（黙って欠けない）。
+    EXPR = {
+        "source": "'th'",
+        "tweet_id": "CASE WHEN f.kind='repost' THEN 'th:' || f.target || '~'"
+                    " || f.code ELSE 'th:' || f.code END",
+        "screen_name": "f.target",
+        "display_name": "COALESCE(NULLIF(g.display_name,''), NULLIF(g.full_name,''),"
+                        " CASE WHEN f.kind<>'repost' THEN NULLIF(p.full_name,'') END,"
+                        " f.target)",
+        "content": "CASE WHEN f.kind='repost' THEN 'RT @' || p.username || ': '"
+                   " || COALESCE(p.text,'') ELSE COALESCE(p.text,'') END",
+        "created_at": "COALESCE(strftime('%Y-%m-%dT%H:%M:%S+00:00', f.at,"
+                      " 'unixepoch'), f.first_seen)",
+        "url": "p.url",
+        "like_count": "COALESCE(p.like_count, 0)",
+        "retweet_count": "COALESCE(p.repost_count, 0)",
+        "reply_count": "COALESCE(p.reply_count, 0)",
+        # 画像・動画・引用元は、ページが決まってから attach_media() が入れる
+        "media_json": "p.media_json",
+        "video_json": "NULL",
+        "local_media_json": "NULL",
+        "categories": "COALESCE(g.categories, '[]')",
+        "profile_image_url": "CASE WHEN COALESCE(g.avatar,'')<>''"
+                             " THEN '/media/th/' || g.avatar END",
+        "reply_to_tweet_id": "CASE WHEN f.kind<>'repost' AND f.parent<>''"
+                             " THEN 'th:' || f.parent END",
+        "quoted_json": "NULL",
+    }
+
+    def __init__(self, bridge):
+        self._b = bridge
+        self.id_prefix = bridge.ID_PREFIX
+
+    def projection(self):
+        return ",\n           ".join(f"{self.EXPR[n]} AS {n}" for n in COLUMN_NAMES)
+
+    def from_sql(self):
+        s = self._b.SCHEMA
+        # 自分への返信は「投稿」と「返信」の両方のタブに出る。1つにまとめる
+        # （リポストは別もの。自分の投稿をリポストした行は両方出す）。
+        return f"""FROM (
+            SELECT target, code, MIN(kind) AS kind, parent, at, first_seen
+            FROM {s}.feed WHERE kind IN ('post','self','reply') GROUP BY target, code
+            UNION ALL
+            SELECT target, code, kind, parent, at, first_seen
+            FROM {s}.feed WHERE kind = 'repost'
+        ) f JOIN {s}.posts p ON p.code = f.code
+        LEFT JOIN {s}.targets g ON g.username = f.target"""
+
+    def attach(self, conn):
+        return self._b.attach(conn)
+
+    def available(self, conn):
+        return self._b.is_attached(conn)
+
+    def configured(self):
+        return self._b.configured()
+
+    def problem(self):
+        return self._b.LAST_ERROR
+
+    def normalize_owner(self, owner):
+        # 取得側は小文字で持っている
+        return super().normalize_owner(str(owner or "")).lower()
+
+    def owner_where(self):
+        return "f.target = ?"
+
+    def date_column(self):
+        return self.EXPR["created_at"]
+
+    def visibility_sql(self, conn):
+        return "COALESCE(g.muted, 0) = 0", []
+
+    def text_where(self, q):
+        return "p.text LIKE ?", [f"%{q}%"]
+
+    def filter_sql(self, conn, category="all", show_r18=False,
+                   require_media=False):
+        where, params = [self.visibility_sql(conn)[0]], []
+        if category == "all":
+            if not show_r18:
+                where.append("COALESCE(g.categories,'') NOT LIKE '%\"R18\"%'")
+        else:
+            where.append("g.categories LIKE ?")
+            params.append(f'%"{category}"%')
+        if require_media:
+            # 動画だけの投稿はギャラリーに出す画像が無い
+            where.append("p.media_json LIKE '%\"type\": \"image\"%'")
+        return " AND ".join(where), params
+
+    def category_counts(self, conn):
+        counts, total = {}, 0
+        for r in conn.execute(
+                f"SELECT g.categories AS cats, COUNT(*) AS cnt {self.from_sql()}"
+                f" WHERE {self.visibility_sql(conn)[0]} GROUP BY g.categories"):
+            total += r["cnt"]
+            for c in _json_list(r["cats"]):
+                counts[c] = counts.get(c, 0) + r["cnt"]
+        return counts, total
+
+    def attach_media(self, conn, rows):
+        return self._b.fill(conn, rows) if self.available(conn) else rows
+
+    def media_dirs(self):
+        return [self._b.MEDIA_DIR] if self._b.MEDIA_DIR else []
+
+    # --- 投稿主 ---
+
+    def owner_profile(self, conn, owner):
+        s = self._b.SCHEMA
+        g = conn.execute(f"SELECT * FROM {s}.targets WHERE username=?",
+                         (owner,)).fetchone()
+        # 監視対象から外しても、保存済みの投稿は見られる
+        if not g and not conn.execute(f"SELECT 1 FROM {s}.feed WHERE target=? LIMIT 1",
+                                      (owner,)).fetchone():
+            return None
+        g = dict(g) if g else {}
+        return {"screen_name": self.id_prefix + owner, "handle": owner,
+                "display_name": g.get("display_name") or g.get("full_name") or owner,
+                "categories": g.get("categories") or "[]",
+                "categories_list": _json_list(g.get("categories")),
+                "profile_image_url": self._b.local(g.get("avatar"))[0],
+                "source": self.name}
+
+    def owner_stats(self, conn, owner):
+        return dict(conn.execute(f"""
+            SELECT COUNT(*) AS total,
+                   COALESCE(SUM(CASE WHEN f.kind<>'repost' THEN p.like_count END), 0)
+                       AS total_likes,
+                   0 AS total_rts,
+                   MIN({self.date_column()}) AS oldest,
+                   MAX({self.date_column()}) AS newest,
+                   COALESCE(SUM(p.media_json LIKE '%"type": "image"%'), 0) AS with_media,
+                   COALESCE(SUM(p.media_json LIKE '%"type": "video"%'), 0) AS with_video
+            {self.from_sql()} WHERE f.target = ?""", (owner,)).fetchone())
+
+    # --- ブックマークと Tumblr ---
+
+    def _one(self, conn, post_id):
+        if not self.available(conn):
+            return None
+        who, code = self._b.split_id(post_id)
+        where, params = (("f.kind='repost' AND f.target=? AND f.code=?", [who, code])
+                         if who else ("f.kind<>'repost' AND f.code=?", [code]))
+        rows = self.ordered_rows(conn, where, params, limit=1)
+        return self._b.fill(conn, rows)[0] if rows else None
+
+    def bookmark_payload(self, ro, rw, post_id):
+        """画像は X-Ray 側へコピーする（th-data を消しても残るように）。"""
+        from cache_utils import IMAGES_DIR
+        d = self._one(ro, post_id)
+        if not d:
+            return None, 0
+        code = self._b.split_id(post_id)[1]
+        paths = self._b.media_of(self._b.posts(ro, [code])[code])[2]
+        os.makedirs(IMAGES_DIR, exist_ok=True)
+        locals_out, copied = [], 0
+        for i, src in enumerate(paths):
+            if not src:
+                locals_out.append(None)
+                continue
+            name = f"th_{code}_{i}{os.path.splitext(src)[1] or '.jpg'}"
+            dst = os.path.join(IMAGES_DIR, name)
+            try:
+                if not os.path.exists(dst):
+                    shutil.copyfile(src, dst)
+                    copied += 1
+                locals_out.append(f"/images/{name}")
+            except OSError as e:
+                print(f"[!] Threads画像のコピーに失敗: {type(e).__name__}")
+                locals_out.append(None)
+        d["local_media_json"] = json.dumps(locals_out)
+        keep = ("tweet_id", "screen_name", "display_name", "content", "created_at",
+                "url", "media_json", "local_media_json", "video_json",
+                "categories", "profile_image_url", "quoted_json")
+        return {k: d[k] for k in keep}, copied
+
+    def post_media(self, ro, rw, post_id, indices=None):
+        from cache_utils import IMAGES_DIR
+        d = self._one(ro, post_id)
+        if d:
+            code = self._b.split_id(post_id)[1]
+            paths = self._b.media_of(self._b.posts(ro, [code])[code])[2]
+        else:
+            d = rw.execute("SELECT url, screen_name, local_media_json FROM bookmarks"
+                           " WHERE tweet_id=?", (post_id,)).fetchone()
+            if not d:
+                return [], "", ""
+            paths = [os.path.join(IMAGES_DIR, os.path.basename(p)) if p else None
+                     for p in _json_list(d["local_media_json"])]
+        order = range(len(paths)) if indices is None else indices
+        out = [paths[i] for i in order
+               if 0 <= i < len(paths) and paths[i] and os.path.exists(paths[i])]
+        return (list(dict.fromkeys(out)), d["url"] or "",
+                self.id_prefix + (d["screen_name"] or ""))
+
+    # --- 監視対象の設定。取得側（th-targets）と同じ表を書く ---
+
+    supports_mute = True
+    supports_account_add = True
+    supports_archive = True
+    remove_effect = "archive"
+
+    def _write(self, sql, params, missing="登録されていません"):
+        """(ok, エラー文)。"""
+        conn = self._b.write_conn()
+        if conn is None:
+            return False, "Threads のアーカイブに書き込めません"
+        try:
+            with conn:
+                n = conn.execute(sql, params).rowcount
+            return (True, "") if n else (False, missing)
+        except sqlite3.Error as e:
+            return False, f"変更できませんでした: {type(e).__name__}"
+        finally:
+            conn.close()
+
+    def _accounts(self, conn, enabled):
+        if not self.available(conn):
+            return []
+        s = self._b.SCHEMA
+        return conn.execute(f"""
+            SELECT g.*, (SELECT COUNT(*) FROM {s}.feed f WHERE f.target=g.username
+                          AND f.kind<>'context') AS n
+            FROM {s}.targets g WHERE g.enabled=? ORDER BY g.username""",
+                            (enabled,)).fetchall()
+
+    def _row(self, r):
+        return {"handle": r["username"],
+                "display_name": r["display_name"] or r["full_name"] or r["username"],
+                "categories": _json_list(r["categories"]), "source": self.name}
+
+    def list_accounts(self, conn):
+        return [{**self._row(r), "muted": bool(r["muted"]), "last_at": r["last_ok"]}
+                for r in self._accounts(conn, 1)]
+
+    def archived_accounts(self, conn):
+        # 自動で休みになった人もここに並ぶ。理由（note）も出す
+        return [{**self._row(r), "archived_at": "", "posts": r["n"],
+                 "note": r["note"]} for r in self._accounts(conn, 0)]
+
+    def available_categories(self, conn):
+        import seed_accounts
+        _accounts, cats = seed_accounts._load_from_json()
+        used = {c for on in (0, 1) for r in self._accounts(conn, on)
+                for c in _json_list(r["categories"])}
+        return sorted(set(cats) | used)
+
+    def add_account(self, handle, display_name="", categories=()):
+        handle = self.normalize_owner((handle or "").strip().lstrip("@"))
+        if not re.fullmatch(r"[a-z0-9._]{1,30}", handle):
+            return False, "ユーザー名は英数字と . _ で30文字までです"
+        cats = json.dumps(list(categories or []), ensure_ascii=False)
+        # 休みの人を足したら巡回に戻す。カテゴリは渡されたときだけ変える
+        return self._write(
+            "INSERT INTO targets (username, categories, added_at) VALUES (?,?,?)"
+            " ON CONFLICT(username) DO UPDATE SET enabled=1, note='', missing=0,"
+            " categories=CASE WHEN excluded.categories='[]' THEN categories"
+            " ELSE excluded.categories END WHERE enabled=0",
+            (handle, cats, datetime.now(timezone.utc).isoformat()),
+            f"@{handle} は既に登録済みです")
+
+    def update_account(self, handle, display_name=None, categories=None):
+        if categories is None:
+            return True, ""
+        return self._write("UPDATE targets SET categories=? WHERE username=?",
+                           (json.dumps(list(categories), ensure_ascii=False),
+                            self.normalize_owner(handle)))
+
+    def remove_account(self, handle):
+        return self._write("UPDATE targets SET enabled=0, note='画面で停止'"
+                           " WHERE username=? AND enabled=1",
+                           (self.normalize_owner(handle),), "監視していません")
+
+    def restore_account(self, handle):
+        return self._write("UPDATE targets SET enabled=1, note='', missing=0"
+                           " WHERE username=?", (self.normalize_owner(handle),))
+
+    def is_muted(self, conn, owner):
+        if not self.available(conn):
+            return False
+        r = conn.execute(f"SELECT muted FROM {self._b.SCHEMA}.targets"
+                         " WHERE username=?", (owner,)).fetchone()
+        return bool(r and r["muted"])
+
+    def mute_refusal(self, conn, owner):
+        r = conn.execute(f"SELECT 1 FROM {self._b.SCHEMA}.targets WHERE username=?",
+                         (owner,)).fetchone()
+        return None if r else "監視対象に登録されていないのでミュートできません"
+
+    def set_mute(self, owner, muted, reason=None):
+        return self._write(
+            "UPDATE targets SET muted=?, muted_at=?, mute_reason=? WHERE username=?",
+            (int(muted), datetime.now(timezone.utc).isoformat() if muted else None,
+             reason if muted else None, owner))[0]
+
+    def muted_accounts(self, conn):
+        if not self.available(conn):
+            return []
+        return [dict(r) for r in conn.execute(
+            "SELECT username, COALESCE(NULLIF(display_name,''), full_name) AS full_name,"
+            " COALESCE(mute_reason,'') AS reason, COALESCE(muted_at,'') AS muted_at"
+            f" FROM {self._b.SCHEMA}.targets WHERE muted=1 ORDER BY username")]
+
+
 _JSON1 = {}
 
 
@@ -1581,3 +1922,4 @@ def category_counts_all(conn, categories_list, selected="all"):
 # 再importするたびに積み増さった（上の register() の注記参照）。
 register(XSource())
 register(IgSource(ig_bridge))
+register(ThSource(th_bridge))

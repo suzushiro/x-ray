@@ -1,4 +1,4 @@
-{# 出自（X / Instagram）の切り替え。
+{# 出自（X / Instagram / Threads）の切り替え。
 
    以前は左ナビの中にあったが、v64でレールがアイコンだけになり
    入らなくなったのでヘッダーへ移した。出す画面はタイムラインと
@@ -7,18 +7,21 @@
    IGの取得が止まっていると、時系列で混ぜるだけでは新しいXの投稿に
    押し流されてIGが何百ページも奥に行ってしまうため、この切り替えが要る。
    option の value を遷移先URLそのものにして、JS側の組み立てを無くす。 #}
-{% if ig_configured %}
+{% set choices = source_choices() %}
+{% if choices|length > 1 %}
 <span class="nav-src">
     <select class="src-select" onchange="goSource(this)" aria-label="表示する出自">
-        {% for key, label in [('all', 'すべて'), ('x', 'X'), ('ig', 'Instagram')] %}
-        <option value="{{ src_base }}&source={{ key }}"
-                {% if current_source == key %}selected{% endif %}>{{ label }}</option>
+        <option value="{{ src_base }}&source=all"
+                {% if current_source == 'all' %}selected{% endif %}>すべて</option>
+        {% for c in choices %}
+        <option value="{{ src_base }}&source={{ c.name }}"
+                {% if current_source == c.name %}selected{% endif %}>{{ c.label }}</option>
         {% endfor %}
     </select>
-    {% if not ig_available %}
+    {% for c in choices if c.problem %}
     {# 理由まで出す。「読めていない」だけだと画面から原因が分からない。 #}
     <span class="src-warn"
-          title="IGアーカイブを読めていません: {{ ig_error or '原因不明' }}">⚠</span>
-    {% endif %}
+          title="{{ 'IG' if c.name == 'ig' else c.label }}アーカイブを読めていません: {{ c.problem }}">⚠</span>
+    {% endfor %}
 </span>
 {% endif %}

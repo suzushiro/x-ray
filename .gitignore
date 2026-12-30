@@ -3,7 +3,8 @@ data/
 # IG-Ray から移設したアーカイブ（DB・画像・ログインセッション）
 ig-data/
 # Threads の取得物（DB・画像・ログインセッション）
-th-data/
+/th-data/*
+!/th-data/.gitkeep
 *.db
 *.db-wal
 *.db-shm

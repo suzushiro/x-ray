@@ -31,7 +31,7 @@ def run_once():
     """1周。戻り値は (うまくいった人数, 対象の人数)。"""
     with common.ready(wait=True) as (cl, conn):
         names = [r[0] for r in conn.execute(
-            "SELECT username FROM targets WHERE enabled=1")]
+            "SELECT username FROM targets WHERE enabled=1 AND muted=0")]
         if not names:
             print("[!] 監視対象がありません（th-targets add か th-import-ig で登録）")
             return 0, 0
@@ -43,9 +43,14 @@ def run_once():
             if res["ok"]:
                 ok += 1
                 with conn:
-                    conn.execute("UPDATE targets SET last_ok=?, missing=0,"
-                                 " last_error=? WHERE username=?",
-                                 (store.now(), res["error"], u))
+                    conn.execute(
+                        "UPDATE targets SET last_ok=?, missing=0, last_error=?,"
+                        " full_name=COALESCE(NULLIF(?, ''), full_name)"
+                        " WHERE username=?",
+                        (store.now(), res["error"],
+                         (res["user"] or {}).get("full_name", ""), u))
+                if common.media_mode() != "none":
+                    store.save_avatar(conn, u)
             else:
                 with conn:
                     conn.execute("UPDATE targets SET last_error=? WHERE username=?",
@@ -53,6 +58,7 @@ def run_once():
                 if res["missing"]:
                     missing.append(u)
         give_up(conn, missing, ok)
+        store.prune_log(conn)
         store.log(conn, None, None, "ok" if ok else "error",
                   f"{ok}/{len(names)}人", ok, 0)
         print(f"\n[*] 1周終わり: {ok}/{len(names)}人（通信 {cl.requests}回）", flush=True)
@@ -61,7 +67,7 @@ def run_once():
 
 def give_up(conn, missing, ok):
     """
-    Threads をやっていない人を休みにする。ただし次の2つは守る。
+    見られない人（Threads に無い・非公開）を休みにする。次の2つは守る。
 
       ・同じ周で誰か1人でも取れていること。全滅は相手側の変更か故障で、
         ここで数えると**全員を休みにしてしまう**
@@ -73,11 +79,13 @@ def give_up(conn, missing, ok):
         for u in missing:
             conn.execute("UPDATE targets SET missing=missing+1 WHERE username=?"
                          " AND last_ok IS NULL", (u,))
-        for r in conn.execute("SELECT username FROM targets WHERE enabled=1 AND"
+        for r in conn.execute("SELECT username, last_error FROM targets"
+                              " WHERE enabled=1 AND"
                               " missing>=?", (GIVE_UP,)).fetchall():
             conn.execute("UPDATE targets SET enabled=0, note=? WHERE username=?",
-                         (f"Threads に見つからず自動で休止（{GIVE_UP}回）", r[0]))
-            print(f"[*] @{r[0]} は Threads に見つからないので休みにしました")
+                         ("自動で休止: " + ("非公開" if "非公開" in (r[1] or "")
+                                       else "Threads に見つからない"), r[0]))
+            print(f"[*] @{r[0]} は見られないので休みにしました")
 
 
 def wait_left(conn):

@@ -192,7 +192,7 @@ print("\n== [4] /mutes の見た目 ==")
 
 h = cl.get("/mutes").get_data(as_text=True)
 for s_ in web.sources.all_sources():
-    if s_.supports_mute:
+    if s_.supports_mute and not web._unused(s_):
         check(f"{s_.name} のタブが出る", f'data-src="{s_.name}"' in h)
         check(f"{s_.name} の枠が出る", f'data-pane="{s_.name}"' in h)
     else:

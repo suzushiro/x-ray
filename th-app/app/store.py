@@ -10,7 +10,7 @@ import os
 import re
 import sqlite3
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin, urlsplit
 
 import net
@@ -41,7 +41,11 @@ CREATE TABLE IF NOT EXISTS scrape_log (
 CREATE TABLE IF NOT EXISTS targets (
     username TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1,
     note TEXT NOT NULL DEFAULT '', missing INTEGER NOT NULL DEFAULT 0,
-    last_ok TEXT, last_error TEXT, added_at TEXT NOT NULL);
+    last_ok TEXT, last_error TEXT, added_at TEXT NOT NULL,
+    categories TEXT NOT NULL DEFAULT '[]', display_name TEXT NOT NULL DEFAULT '',
+    full_name TEXT NOT NULL DEFAULT '', avatar TEXT NOT NULL DEFAULT '',
+    avatar_at TEXT, muted INTEGER NOT NULL DEFAULT 0, muted_at TEXT,
+    mute_reason TEXT);
 CREATE TABLE IF NOT EXISTS backfill (
     target TEXT NOT NULL, tab TEXT NOT NULL, cursor TEXT NOT NULL DEFAULT '',
     done INTEGER NOT NULL DEFAULT 0, pages INTEGER NOT NULL DEFAULT 0,
@@ -50,6 +54,14 @@ CREATE TABLE IF NOT EXISTS backfill (
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 REST_HOURS = 24
+# v80-b4 で足した列。b3 で作った DB にも後から足す
+_TARGET_COLS = (("categories", "TEXT NOT NULL DEFAULT '[]'"),
+                ("display_name", "TEXT NOT NULL DEFAULT ''"),
+                ("full_name", "TEXT NOT NULL DEFAULT ''"),
+                ("avatar", "TEXT NOT NULL DEFAULT ''"),
+                ("avatar_at", "TEXT"),
+                ("muted", "INTEGER NOT NULL DEFAULT 0"),
+                ("muted_at", "TEXT"), ("mute_reason", "TEXT"))
 _COLS = ("code pk username user_pk full_name avatar_url text posted_at url "
          "like_count reply_count repost_count quote_count reply_to is_reply "
          "quote_code media_json raw_json first_seen updated_at").split()
@@ -64,6 +76,16 @@ def connect(path=None):
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    have = {r[1] for r in conn.execute("PRAGMA table_info(targets)")}
+    for name, decl in _TARGET_COLS:
+        if name not in have:
+            try:
+                conn.execute(f"ALTER TABLE targets ADD COLUMN {name} {decl}")
+            except sqlite3.OperationalError as e:
+                # 別のコンテナが同時に足した
+                if "duplicate column" not in str(e):
+                    raise
+    conn.commit()
     return conn
 
 
@@ -153,6 +175,47 @@ def _fetch(s, url, dest, want):
     finally:
         if os.path.exists(tmp):
             os.remove(tmp)
+
+
+AVATAR_DAYS = 7
+
+
+def save_avatar(conn, username):
+    """
+    監視対象のアイコンを手元に置く。URL は数日で切れるので直接は使えない。
+    変わることは少ないので、取り直すのは週に1度だけ。
+    """
+    t = conn.execute("SELECT avatar, avatar_at FROM targets WHERE username=?",
+                     (username,)).fetchone()
+    if not t:
+        return
+    if t["avatar"] and t["avatar_at"] and os.path.exists(
+            os.path.join(MEDIA_DIR, t["avatar"])):
+        age = datetime.now(timezone.utc) - datetime.fromisoformat(t["avatar_at"])
+        if age.days < AVATAR_DAYS:
+            return
+    p = conn.execute("SELECT avatar_url FROM posts WHERE username=? COLLATE NOCASE"
+                     " AND avatar_url<>'' ORDER BY updated_at DESC LIMIT 1",
+                     (username,)).fetchone()
+    if not p:
+        return
+    name = f"avatar_{username}.{_ext(p['avatar_url'], 'jpg')}"
+    os.makedirs(MEDIA_DIR, exist_ok=True)
+    try:
+        with net.new_session() as s:
+            _fetch(s, p["avatar_url"], os.path.join(MEDIA_DIR, name), "image/")
+    except Exception as e:
+        print(f"    [!] アイコンを保存できず（{type(e).__name__}）")
+        return
+    with conn:
+        conn.execute("UPDATE targets SET avatar=?, avatar_at=? WHERE username=?",
+                     (name, now(), username))
+
+
+def prune_log(conn, days=30):
+    with conn:
+        conn.execute("DELETE FROM scrape_log WHERE run_at < ?",
+                     ((datetime.now(timezone.utc) - timedelta(days=days)).isoformat(),))
 
 
 def get_meta(conn, key, default=""):

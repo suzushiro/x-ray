@@ -649,7 +649,7 @@ for _p in ("app/", "ig-app/app/"):
 
 _gi = (_root / ".gitignore").read_text()
 check("ig-data/ を git に上げない", "ig-data/" in _gi)
-check("th-data/ を git に上げない", "\nth-data/\n" in _gi)
+check("th-data/ を git に上げない", "\n/th-data/*\n" in _gi)
 
 print("\n== [5e2] さかのぼり取得の進み具合を画面に出す ==")
 # ig-ray では `backfill list` を叩かないと見えず、止まっていても

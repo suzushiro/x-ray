@@ -71,6 +71,16 @@
     </div>
     {% endif %}
 
+    {% if th %}
+    <div class="storage-card">
+        <h3 style="font-size:14px;margin-bottom:10px">🧵 Threadsアーカイブ</h3>
+        <div class="storage-row"><span class="label">投稿</span><span class="value">{{ th.posts }}</span></div>
+        <div class="storage-row"><span class="label">巡回中のアカウント</span><span class="value">{{ th.accounts }}</span></div>
+        <div class="storage-row"><span class="label">画像・動画（{{ th.count }}件）</span><span class="value">{{ th.size }}</span></div>
+        <div class="st-note">自動では消えません。上の合計使用量には含めていません。</div>
+    </div>
+    {% endif %}
+
     <div class="storage-card">
         <h3 style="font-size:14px;margin-bottom:10px">💾 合計使用量</h3>
         <div class="storage-row"><span class="label">データベース</span><span class="value">{{ db_size }}</span></div>

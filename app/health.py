@@ -89,15 +89,17 @@ def check_stale(conn):
 # 逆戻りする。なので判定はヘッダーの帯と同じ材料から作り、片方だけ
 # 直して食い違う、が起きないようにしてある（検査で突き合わせている）。
 
-def alert(conn, ig_health=None, pool=None):
+def alert(conn, ig_health=None, pool=None, th_health=None):
     """
     いま出すべき警告の重さを返す。 "error" / "warn" / None。
 
     ヘッダーの帯に出る条件と**同じもの**を見る:
       error … 取得が止まっている／IGが止まっている・ログイン失敗／
-              回線分離で取得停止／使えるXアカウントが0件
+              回線分離で取得停止／使えるXアカウントが0件／
+              Threadsの巡回が止まっている
       warn  … 連続でエラーを出しているアカウントがある／
-              出口IPが変わった／IGの出口が怪しい／凍結された垢がある
+              出口IPが変わった／IGの出口が怪しい／凍結された垢がある／
+              Threadsが制限を受けて休んでいる
     """
     level = None
 
@@ -113,6 +115,12 @@ def alert(conn, ig_health=None, pool=None):
         if not pool["live"]:
             raise_to("error")
         elif pool["blocked"]:
+            raise_to("warn")
+
+    if th_health:
+        if th_health.get("stale"):
+            raise_to("error")
+        elif th_health.get("rest"):
             raise_to("warn")
 
     if ig_health:

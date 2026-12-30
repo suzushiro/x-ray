@@ -21,6 +21,7 @@ import cache_utils
 import media_utils
 import tumblr_client
 import ig_bridge
+import th_bridge
 import sources        # 出自（X / IG）の登録と共通列の約束
 import presenters     # DBの行を画面用に整える
 import health         # 「黙って止まっている」の見張り
@@ -46,7 +47,7 @@ except ValueError:
 # 画面に出すバージョン。zipの採番と揃える（リリースのたびにここを上げる）。
 # APP_VERSION 環境変数で上書きできるので、手元で検証中の版に印を付けたいときは
 # compose の environment に書けばよい。
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "80-b3"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "80-b4"
 
 # 外部公開はしない。
 # Tumblr投稿をAPI方式に固定した時点（v35）で、一時公開URLを使う
@@ -67,6 +68,7 @@ def _inject_flags():
         "app_version": APP_VERSION,
         "ig_configured": ig_bridge.configured(),
         "ig_error": ig_bridge.IG_LAST_ERROR or ig_bridge.IG_DB_REASON,
+        "source_choices": source_choices,
         # 関数のまま渡す。ナビを描く画面だけが呼ぶ
         "nav_alert": nav_alert,
     }
@@ -101,6 +103,28 @@ def db_ro():
         g.ig_on = "ig" in attached
         g.conn_ro = conn
     return g.conn_ro
+
+
+def _unused(src):
+    return src.hide_until_used and not src.configured()
+
+
+def source_choices():
+    """
+    出自の切り替えに並べるもの。使っていない出自は出さない。
+    problem は「使うつもりなのに読めない」理由。黙って消すと、
+    設定ミスなのか投稿が無いだけなのか画面から分からない。
+    """
+    conn = db_ro()
+    return [{"name": s.name, "label": s.display_label,
+             "problem": "" if s.available(conn) else (s.problem() or "原因不明")}
+            for s in sources.all_sources() if s.configured()]
+
+
+def th_health(conn):
+    if not th_bridge.is_attached(conn):
+        return None
+    return th_bridge.health(conn, TH_INTERVAL_SEC)
 
 
 def ig_on():
@@ -338,6 +362,11 @@ except ValueError:
           "（既定値を使います）")
     IG_INTERVAL_SEC, IG_STALE_INTERVALS = 21600.0, 3.0
 
+try:
+    TH_INTERVAL_SEC = float(os.environ.get("TH_INTERVAL", "") or 10800)
+except ValueError:
+    TH_INTERVAL_SEC = 10800.0
+
 
 
 
@@ -369,7 +398,7 @@ def nav_alert():
         ig = (ig_bridge.health(conn, IG_INTERVAL_SEC, IG_STALE_INTERVALS)
               if ig_on() else None)
         level = health.alert(
-            conn, ig_health=ig,
+            conn, ig_health=ig, th_health=th_health(conn),
             pool=health.pool_accounts(os.environ.get("TWSCRAPE_DB")))
     except Exception:
         # 見張りの失敗で画面を落とさない。出さないほうに倒す
@@ -471,6 +500,11 @@ def index():
         rid = t.get("reply_to_tweet_id")
         if rid and rid in tweet_map:
             parent = tweet_map[rid]
+            # 親がさらに誰かの下に付くなら、ここでは付けない。カードは1段しか
+            # 描かないので、3連投の3つ目が**どこにも出なくなる**（v80まで消えていた）
+            grand = tweet_map.get(parent.get("reply_to_tweet_id"))
+            if grand and grand["screen_name"] == parent["screen_name"]:
+                continue
             if parent["screen_name"] == t["screen_name"]:
                 if parent["self_reply"] is None:
                     parent["self_reply"] = t
@@ -498,6 +532,7 @@ def index():
         egress_alert=dict(egress_alert) if egress_alert else None,
         stale=stale,
         ig_health=ig_health,
+        th_health=th_health(conn),
         # 右カラムの稼働状態。60秒だけ使い回す（health.panel の中で）
         panel=health.panel(conn, db_path=DB_PATH,
                            pool_path=os.environ.get("TWSCRAPE_DB"),
@@ -520,7 +555,7 @@ def manage():
     groups = []
     cats = set()
     for src in sources.all_sources():
-        if not src.supports_account_add:
+        if not src.supports_account_add or _unused(src):
             continue
         ok = src.available(ro)
         accounts = src.list_accounts(ro) if ok else []
@@ -1059,7 +1094,7 @@ def mutes():
     conn = db_ro()
     groups = []
     for src in sources.all_sources():
-        if not src.supports_mute:
+        if not src.supports_mute or _unused(src):
             continue
         ok = src.available(conn)
         rows = []
@@ -1657,8 +1692,14 @@ def storage():
                        "size": _fmt_size(ig_size), "count": ig_count,
                        "path": ig_bridge.IG_CACHE_DIR}
 
+    th_info = th_bridge.summary(ro) if th_bridge.is_attached(ro) else None
+    if th_info:
+        th_size, th_count = cache_utils.dir_stats(th_bridge.MEDIA_DIR, set())
+        th_info.update(size=_fmt_size(th_size), count=th_count)
+
     return render_template(
         "storage.html",
+        th=th_info,
         video_bytes=video_bytes, video_count=video_count,
         ig=ig_info,
         db_size=_fmt_size(db_size),
@@ -1732,6 +1773,8 @@ def status():
 
     return render_template("status.html", logs=logs, runs=runs,
                            accounts=accounts, ig_backfill=ig_backfill,
+                           th=(th_bridge.summary(ro)
+                               if th_bridge.is_attached(ro) else None),
                            # 通知が飛んだ／飛ばなかった記録。
                            # 鳴らないときに気づく手段がここしかない
                            notify_log=notify.recent(ro, 20))
