@@ -49,7 +49,7 @@ def check(label, cond, detail=""):
 
 # 偽サーバーの口。見本のURLにも入れるので先に決める
 _sk = socket.socket(); _sk.bind(("127.0.0.1", 0)); PORT = _sk.getsockname()[1]; _sk.close()
-HOSTS = ("www.threads.com", "a.cdninstagram.com")
+HOSTS = ("www.threads.com", "a.cdninstagram.com", "b.fna.fbcdn.net", "evil.test")
 
 # ---- 見本の投稿 -----------------------------------------------------------
 def P(code, who="taro", text="", at=1790000000, reply_to=None, share=None, **kw):
@@ -192,7 +192,15 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         self.note()
         mode = S["mode"]
-        if "cdninstagram" in self.headers["Host"]:
+        if "threads.com" not in self.headers["Host"]:
+            hop = {"vid302": f"https://b.fna.fbcdn.net:{PORT}/moved.mp4",
+                   "videvil": f"https://evil.test:{PORT}/moved.mp4",
+                   "vidhttp": f"http://b.fna.fbcdn.net:{PORT}/moved.mp4",
+                   "vidloop": "/v.mp4?again"}.get(mode)
+            if "v.mp4" in self.path and hop:
+                return self.reply(302, Location=hop)
+            if "moved.mp4" in self.path:
+                return self.reply(200, b"MOVED", "video/mp4")
             if "v.mp4" in self.path:
                 return self.reply(200, b"MOVIE", "video/mp4")
             if mode == "cdn_html":
@@ -320,6 +328,23 @@ for u in ("https://evil.test/a.jpg", "http://a.cdninstagram.com/a.jpg",
     except Exception:
         ok = False
     check(f"CDN 以外は踏まない: {u}", ok)
+
+# 動画だけ配信元へ回される（v80-b1 の実機テストで全部落とせなかった）
+MP4 = os.path.join(store.MEDIA_DIR, "P3_2.mp4")
+for mode, word in (("videvil", "evil.test"), ("vidhttp", "http://"),
+                   ("vidloop", "転送が多すぎる")):
+    if os.path.exists(MP4):
+        os.remove(MP4)
+    rc, out = go(mode, "taro", "--media", "--tabs", "threads")
+    check(f"{mode}: 追わずに理由を出す",
+          not os.path.exists(MP4) and word in out
+          and not [h for h in S["hits"] if "evil" in h["host"]]
+          and len([h for h in S["hits"] if "v.mp4" in h["path"]]) <= 4, out)
+rc, out = go("vid302", "taro", "--media", "--tabs", "threads")
+check("前回落とせなかった動画を、転送先から落とす",
+      os.path.exists(MP4) and open(MP4, "rb").read() == b"MOVED", out)
+check("転送先にもクッキーを渡さない",
+      [h["cookie"] for h in S["hits"] if "fbcdn" in h["host"]] == [""], S["hits"])
 
 rc, out = go("gql", "taro", "--tabs", "threads", "--diag")
 sent = parse_qs(S["hits"][-1]["body"])

@@ -251,7 +251,7 @@ DB の作り替えが要る版では、その都度リリース時に書く。
 | | |
 |---|---|
 | [Instagram](docs/instagram.md) | IG の取得と、同じ画面での表示 |
-| [Threads](docs/threads.md) | **テスト中（v80-b1）**。手動での取得だけ。画面には出ない |
+| [Threads](docs/threads.md) | **テスト中（v80-b2）**。手動での取得だけ。画面には出ない |
 | [n8n への通知](docs/notify.md) | ワードに当たったら Discord などへ |
 | [Tumblr への投稿](docs/tumblr.md) | 見ている投稿をそのまま流す |
 | [出口の分離](docs/operations.md) | 取得だけ専用回線から出す |

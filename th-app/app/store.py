@@ -10,7 +10,7 @@ import os
 import re
 import sqlite3
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import net
 import session
@@ -18,6 +18,7 @@ import session
 DB_PATH = os.path.join(session.DATA, "threads.db")
 MEDIA_DIR = os.path.join(session.DATA, "media")
 MAX_BYTES = 200 * 1024 * 1024
+MAX_HOPS = 3
 CDN = ("cdninstagram.com", "fbcdn.net")
 
 SCHEMA = """
@@ -88,20 +89,39 @@ def log(conn, target, tab, status, message="", found=0, new=0):
                      (now(), target, tab, status, message[:500], found, new))
 
 
+def _open(s, url):
+    """
+    転送を追いながら開く。**動画は CDN の別の配信元へ 302 で回される**ことがある
+    （2026-12-30 に実機で確認）。画像では起きなかった。
+    ライブラリ任せにせず、1回ごとに行き先が CDN かを確かめる。
+    """
+    for _ in range(MAX_HOPS + 1):
+        u = urlsplit(url)
+        host = (u.hostname or "").lower()
+        if u.scheme != "https" or not any(host == d or host.endswith("." + d)
+                                          for d in CDN):
+            # 次に直せるよう行き先のホスト名だけ出す（URL には署名が入る）
+            raise ValueError(f"CDN 以外の行き先: {u.scheme}://{host}")
+        r = s.get(url, stream=True, allow_redirects=False)
+        if r.status_code not in (301, 302, 303, 307, 308):
+            return r
+        loc = r.headers.get("location")
+        r.close()
+        if not loc:
+            raise ValueError(f"HTTP {r.status_code}（行き先なし）")
+        url = urljoin(url, loc)
+    raise ValueError("転送が多すぎる")
+
+
 def _fetch(s, url, dest, want):
     """
     CDN から1つ落とす。**ログインのクッキーは付けない**（別セッションを使う）。
     行き先も CDN に限る。応答に紛れた変な URL を踏まないため。
     """
-    u = urlsplit(url)
-    host = (u.hostname or "").lower()
-    if u.scheme != "https" or not any(host == d or host.endswith("." + d)
-                                      for d in CDN):
-        raise ValueError("CDN 以外の URL")
     tmp = dest + ".part"
     size = 0
     try:
-        r = s.get(url, stream=True, allow_redirects=False)
+        r = _open(s, url)
         try:
             if r.status_code != 200:
                 raise ValueError(f"HTTP {r.status_code}")
