@@ -663,6 +663,42 @@ SOFTBLOCK_HELP = """
 """
 
 
+# 1回の問い合わせで追ってよい転送の回数
+MAX_REDIRECTS = 5
+
+
+def limit_redirects(context, limit=MAX_REDIRECTS):
+    """
+    転送を追う回数に上限を付ける（v80-b5）。
+
+    instaloader 4.16.1 の _follow_redirects() は `while resp.is_redirect:` で、
+    **回数の上限も間隔も無い。** トップページが自分自身へ転送し続けると
+    永久に回り、quiet=True なのでログにも何も出ない。
+    get_json() の再試行の回数制限は、この内側には効かない。
+    """
+    orig = context._follow_redirects
+
+    class Capped:
+        """1回の問い合わせの間だけ、GET の回数を数える"""
+
+        def __init__(self, sess):
+            self._sess, self._n = sess, 0
+
+        def get(self, url, **kw):
+            from instaloader.exceptions import AbortDownloadException
+            self._n += 1
+            if self._n > limit:
+                # ConnectionException だと再試行されるので、即やめる種類にする
+                raise AbortDownloadException(
+                    f"Redirect loop: 転送が{limit}回を超えたため中止しました")
+            return self._sess.get(url, **kw)
+
+    def follow(sess, *a, **kw):
+        return orig(Capped(sess), *a, **kw)
+
+    context._follow_redirects = follow
+
+
 def make_loader(login_user=None, verify=True):
     """
     ログイン済み Instaloader を返す。失敗時は (None, 理由) 。
@@ -694,7 +730,7 @@ def make_loader(login_user=None, verify=True):
         request_timeout=60.0,
         rate_controller=make_rate_controller(),
     )
-
+    limit_redirects(L.context)
 
     try:
         L.load_session_from_file(user, session_file)
@@ -953,6 +989,8 @@ _SESSION_FAILURE_MARKERS = (
     # 判定を外すとバックオフに乗らず、毎周叩き続けることになる。
     "302 Found when accessing https://www.instagram.com/",
     "The start page did not contain the token",
+    # トップページが転送を繰り返す。セッションが拒否されているときの形
+    "Redirect loop:",
 )
 
 

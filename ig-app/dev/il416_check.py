@@ -340,7 +340,85 @@ def test_backfill():
     check("バックオフで待つ", "login_retry_delay" in blk2 and "sleep" in blk2)
 
 
+def test_redirect_loop():
+    """v80-b5: 500 のあとトップページが自分へ転送し続けても、必ず戻ってくる。"""
+    print("\n[8] 転送の無限ループ")
+    import json as j
+    import re
+    import subprocess
+    import instaloader
+    from instaloader.exceptions import AbortDownloadException
+    fresh()
+    import ig_scraper as igs
+    top = "https://www.instagram.com/"
+
+    class Res:
+        url, text = top, "{}"
+
+        def __init__(self, code, loc=None):
+            self.status_code = code
+            self.headers = {"location": loc} if loc else {}
+            self.is_redirect = bool(loc)
+            self.reason = "x"
+
+        def json(self):
+            return j.loads('{"status": "ok"}')
+
+    class Sess:
+        def __init__(self, script):
+            self.script, self.n = script, 0
+
+        def post(self, url, **k):
+            return Res(302, top)
+
+        def get(self, url, **k):
+            self.n += 1
+            if self.n > 500:
+                raise SystemExit("止まらない")
+            return self.script(self.n)
+
+    def run(script):
+        L = instaloader.Instaloader(sleep=False, quiet=True)
+        igs.limit_redirects(L.context)
+        s = Sess(script)
+        try:
+            return s, L.context.get_json("api/graphql", {"doc_id": "1"},
+                                         session=s, use_post=True), ""
+        except (AbortDownloadException, SystemExit) as e:
+            return s, None, str(e)
+
+    s, _, msg = run(lambda n: Res(500) if n == 1 else Res(302, top))
+    check("500 → 転送ループでも、数回で打ち切る", s.n == 1 + igs.MAX_REDIRECTS, s.n)
+    check("セッション起因として扱う", igs.is_session_failure(msg), msg)
+    s, got, msg = run(lambda n: Res(302, top) if n < 3 else Res(200))
+    check("ふつうの転送は今までどおり通る", got == {"status": "ok"}, msg)
+
+    with open(os.path.join(ROOT, "app", "import_cookies.py"), encoding="utf-8") as f:
+        check("クッキー取り込みにも効く", "igs.limit_redirects(L.context)" in f.read())
+    with open(os.path.join(ROOT, "app", "ig_scraper.py"), encoding="utf-8") as f:
+        src = f.read()
+    check("巡回とバックフィルにも効く", "limit_redirects(L.context)"
+          in src[src.index("def make_loader("):src.index("def scrape_user(")])
+
+    # compose のシェルを本物の bash で走らせる（python は固まる偽物に差し替え）
+    with open(os.path.join(ROOT, "..", "docker-compose.yml"), encoding="utf-8") as f:
+        dc = f.read()
+    sh = dc[dc.index('INTERVAL="$${IG_INTERVAL'):]
+    sh = sh[:sh.index("          sleep ")].replace("$$", "$").replace(
+        "while true; do", "for _ in 1; do") + "\ndone\n"
+    d = tempfile.mkdtemp()
+    with open(os.path.join(d, "ig_scraper.py"), "w") as f:
+        f.write("import time\ndef stuck_here():\n    time.sleep(60)\nstuck_here()\n")
+    r = subprocess.run(["bash", "-c", sh], cwd=d, capture_output=True, text=True,
+                       timeout=30, env={**os.environ, "IG_CRON_MAX_SEC": "1"})
+    check("固まった周は時間切れで終わる", "時間切れ" in r.stdout, r.stdout + r.stderr)
+    check("固まっていた場所がログに出る", "stuck_here" in r.stderr, r.stderr)
+    check("上限をコンテナに渡している",
+          re.search(r"^    IG_CRON_MAX_SEC: ", dc, re.M) is not None)
+
+
 def main():
+    test_redirect_loop()
     test_version()
     test_query()
     test_no_extra_request()

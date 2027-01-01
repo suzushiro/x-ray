@@ -64,6 +64,7 @@ x-ig-worker-base: &ig-worker-base
     # ig-cron のシェルが読む
     IG_RAY_INTERVAL: "${IG_INTERVAL:-${IG_RAY_INTERVAL:-21600}}"
     IG_RAY_CRON_LIMIT: "${IG_CRON_LIMIT:-${IG_RAY_CRON_LIMIT:-6}}"
+    IG_CRON_MAX_SEC: "${IG_CRON_MAX_SEC:-10800}"
     TZ: "${TZ:-Asia/Tokyo}"
   restart: "no"
 
@@ -301,11 +302,15 @@ services:
       - |
         INTERVAL="$${IG_INTERVAL:-${IG_RAY_INTERVAL:-21600}}"
         LIMIT="$${IG_CRON_LIMIT:-${IG_RAY_CRON_LIMIT:-6}}"
+        # 1周の上限（秒）。固まっても次の周へ進めるための保険（v80-b5）。
+        # ABRT で止めると、どこで固まっていたかがログに残る
+        MAX="$${IG_CRON_MAX_SEC:-10800}"
+        export PYTHONFAULTHANDLER=1
         echo "IG巡回モード: $${INTERVAL}秒ごと / 1アカウント $${LIMIT}件"
         while true; do
           echo "--- $$(date -Iseconds) ---"
-          python ig_scraper.py --cron --limit "$$LIMIT" || \
-            echo "失敗しました。scrape_log を確認してください。"
+          timeout -s ABRT -k 30 "$$MAX" python ig_scraper.py --cron --limit "$$LIMIT" || \
+            echo "失敗しました（終了コード $$?。124/134/137 は時間切れ）。scrape_log を確認してください。"
           sleep "$$INTERVAL"
         done
 

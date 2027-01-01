@@ -455,6 +455,7 @@ def main():
         max_connection_attempts=1,
         rate_controller=igs.make_rate_controller(max_sleep=30),
     )
+    igs.limit_redirects(L.context)
 
     # **update_cookies() ではヘッダが匿名セッションのまま。**
     # Host / Origin / X-CSRFToken / X-Instagram-AJAX / X-Requested-With が

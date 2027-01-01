@@ -25,7 +25,7 @@ import health              # 垢の数え方を画面とそろえる（v79）
 import notify              # n8n への通知（v68）
 
 # 通知の中身に入れる版。画面側と同じ既定値にしておく
-APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "80-b4"
+APP_VERSION = os.environ.get("APP_VERSION", "").strip() or "80-b5"
 from cache_utils import (
     CACHE_DIR,
     IMAGES_DIR,

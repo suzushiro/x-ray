@@ -1,4 +1,4 @@
-# Threads の取得（テスト中 / v80-b4）
+# Threads の取得（テスト中 / v80-b5）
 
 [README に戻る](../README.md)
 
